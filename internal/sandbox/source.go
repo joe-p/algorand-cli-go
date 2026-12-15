@@ -195,6 +195,19 @@ func replaceImageDefinition(compose, oldDefinition, newDefinition string) (strin
 	}
 }
 
+// imageDefinitionMismatch explains that the compose file's image line for a
+// service is not the one this CLI expects, because it was edited by hand or
+// written by an older CLI version.
+func (s *ComposeSandbox) imageDefinitionMismatch(service string) error {
+	reset := "algorand localnet reset --update"
+	if s.Name == BaseName {
+		reset = "algorand localnet reset"
+	}
+	return fmt.Errorf("cannot configure %s source: the %s image definition in %s is out of date or was edited; "+
+		"run `%s` to regenerate the LocalNet configuration (this discards manual edits), then try again",
+		service, service, s.ComposeFilePath(), reset)
+}
+
 // ServiceChange is a validated and built service selection that has not yet been saved.
 type ServiceChange struct {
 	spec          sourceSpec
@@ -238,7 +251,7 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 		oldDefinition := spec.imageDefinition()
 		if err == nil {
 			if _, found := replaceImageDefinition(string(compose), oldDefinition, oldDefinition); !found {
-				return nil, fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", spec.name, spec.name, s.ComposeFilePath())
+				return nil, s.imageDefinitionMismatch(spec.name)
 			}
 		}
 		return &ServiceChange{
@@ -308,7 +321,7 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 			var found bool
 			updated, found = replaceImageDefinition(updated, change.oldDefinition, change.newDefinition)
 			if !found {
-				return fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", change.spec.name, change.spec.name, s.ComposeFilePath())
+				return s.imageDefinitionMismatch(change.spec.name)
 			}
 		}
 	}
@@ -345,16 +358,32 @@ func (s *ComposeSandbox) RebuildSources() error {
 	return nil
 }
 
+// dockerfileLabel records which Dockerfile built a local source image, so images
+// built by an older CLI version can be detected.
+const dockerfileLabel = "org.algorand.localnet.dockerfile"
+
+func (spec sourceSpec) dockerfileHash() string {
+	hash := sha256.Sum256([]byte(spec.dockerfile))
+	return fmt.Sprintf("%x", hash[:12])
+}
+
 // ensureSourceImages rebuilds saved source selections when their local image is
-// missing, e.g. after switching container engines.
+// missing, e.g. after switching container engines, and warns when an image was
+// built from an older Dockerfile. Stale images are not rebuilt automatically
+// because replacing algod's image clears all chain state.
 func (s *ComposeSandbox) ensureSourceImages() error {
 	for _, spec := range s.sourceSpecs() {
 		if !spec.buildsImage() {
 			continue
 		}
 		source := *spec.source
-		result, err := proc.Run([]string{engine.Get(), "image", "inspect", source.image(spec.name), "--format", "{{.Id}}"}, proc.Options{})
+		result, err := proc.Run([]string{engine.Get(), "image", "inspect", source.image(spec.name),
+			"--format", `{{index .Config.Labels "` + dockerfileLabel + `"}}`}, proc.Options{})
 		if err == nil && result.ExitCode == 0 {
+			if strings.TrimSpace(result.Output) != spec.dockerfileHash() {
+				logger.Warning(fmt.Sprintf("The local %s image was built by a different version of this CLI; "+
+					"run `algorand localnet reset --update` to rebuild it", spec.name))
+			}
 			continue
 		}
 		if err := buildServiceSource(spec, source); err != nil {
@@ -379,6 +408,7 @@ func buildServiceSource(spec sourceSpec, source *ServiceSource) error {
 		prefix = "ALGOD"
 	}
 	_, err = proc.Run([]string{engine.Get(), "build", "--tag", source.image(spec.name),
+		"--label", dockerfileLabel + "=" + spec.dockerfileHash(),
 		"--build-arg", prefix + "_REPO=" + source.Repo,
 		"--build-arg", prefix + "_REF=" + source.Ref,
 		"--build-arg", fmt.Sprintf("BUILD_NONCE=%d", time.Now().UnixNano()), dir}, proc.Options{

@@ -64,8 +64,8 @@ protocol without building an image:
 }
 ```
 
-- `name`: selects a named LocalNet instance, equivalent to `--name`. Names may contain letters, digits, underscores,
-  and hyphens, and must start with a letter or digit. An explicit `--name` takes precedence. Without either, the
+- `name`: selects a named LocalNet instance, equivalent to `--name`. Names may contain lowercase letters, digits,
+  underscores, and hyphens, and must start with a lowercase letter or digit. An explicit `--name` takes precedence. Without either, the
   default LocalNet is used.
 - `devMode`: enables developer mode (`true` by default).
 - `vFuture`: selects the `"future"` genesis consensus protocol when `true`; `false` uses algod's default protocol.
@@ -165,9 +165,13 @@ algorand localnet start --name foo --config config.json
 
 Ordinary `localnet reset` reuses the images; `localnet reset --update` rebuilds all saved source refs and pulls only
 the other service images. A reset destroys chain state. As before, `reset --update` on a named instance prompts before
-replacing its Compose configuration, but keeps the saved source selection and network toggles. Source-built LocalNets do not perform
-default published-image version checks and never pull over source-built service images. If a saved source image is
-missing locally, for example after switching container engines, `localnet start` rebuilds it automatically.
+replacing its Compose configuration, but keeps the saved source selection and network toggles. Published-image version checks skip
+services with a custom source or image, and pulls never overwrite source-built service images. If a saved source image
+is missing locally, for example after switching container engines, `localnet start` rebuilds it automatically. If it
+was built by a different CLI version, `localnet start` warns and `localnet reset --update` rebuilds it.
+
+Changing a service's source or image on an existing LocalNet recreates the whole network and clears chain state, after
+confirmation (skipped with `--force`).
 
 Named instances are recommended, especially when sharing configuration with the Python CLI, which does not
 understand these source settings. Older refs must still provide a compatible build-script and runtime layout.

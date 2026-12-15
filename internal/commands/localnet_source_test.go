@@ -96,8 +96,8 @@ func TestLocalnetAlgodSource(t *testing.T) {
 				t.Error("start without config rebuilt algod")
 			}
 			for _, request := range env.HTTP.Requests {
-				if strings.Contains(request.URL.String(), "hub.docker.com") {
-					t.Errorf("unexpected image version check: %s", request.URL)
+				if strings.Contains(request.URL.String(), "repositories/algorand/algod/") {
+					t.Errorf("unexpected algod image version check: %s", request.URL)
 				}
 			}
 		})
@@ -220,7 +220,7 @@ func TestLocalnetAlgodSourceRejectsCustomizedImage(t *testing.T) {
 	configPath := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
 	result := env.Invoke("", "localnet", "start", "--config", configPath)
 	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "algod image definition has been customized")
+	assertContains(t, result.Output, "algod image definition in")
 	if env.ReadFile(path) != custom || len(sourceBuilds(env)) != 0 {
 		t.Error("customized image was overwritten or a build was started")
 	}
@@ -449,4 +449,15 @@ func TestLocalnetSourceChangeRecreatesExistingNetwork(t *testing.T) {
 			assertRan(t, env, "docker compose down", false)
 		})
 	}
+}
+
+func TestLocalnetOutdatedDefaultComposeSuggestsReset(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.WriteLatestCompose("sandbox")
+	path := filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")
+	env.WriteFile(path, strings.Replace(env.ReadFile(path), "    image: "+sandbox.AlgorandImage, "    image: algorand/algod:3.0.0", 1))
+	result := env.Invoke("", "localnet", "start", "--config", localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`))
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "run `algorand localnet reset` to regenerate")
 }

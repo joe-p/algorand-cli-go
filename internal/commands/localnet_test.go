@@ -18,6 +18,7 @@ import (
 func setupLocalnet(t *testing.T) *testsupport.Env {
 	env := testsupport.Setup(t)
 	env.MockComposeVersion("v2.5.0")
+	env.Proc.Set("docker compose config --services", []string{"algod", "conduit", "indexer-db", "indexer"}, 0)
 	return env
 }
 

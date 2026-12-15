@@ -136,7 +136,7 @@ func TestLocalnetMixedImageSourceUpdates(t *testing.T) {
 				}
 				pull := "docker compose pull --ignore-pull-failures --quiet"
 				for _, name := range []string{"algod", "conduit", "indexer-db", "indexer"} {
-					if build < 0 || name != imageServices[build].name {
+					if build >= 0 && name != imageServices[build].name {
 						pull += " " + name
 					}
 				}
@@ -168,7 +168,7 @@ func TestLocalnetPrebuiltImagesDefaultReset(t *testing.T) {
 	if len(sourceBuilds(env)) != 0 {
 		t.Error("regenerating an image-based LocalNet triggered builds")
 	}
-	assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet algod conduit indexer-db indexer", true)
+	assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet", true)
 }
 
 func TestLocalnetRejectsInvalidSavedImageSelection(t *testing.T) {

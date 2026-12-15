@@ -55,7 +55,7 @@ func TestLocalnetConfigName(t *testing.T) {
 func TestLocalnetConfigRejectsInvalidName(t *testing.T) {
 	for _, content := range []string{
 		`{"name":""}`, `{"name":"   "}`, `{"name":123}`, `{"name":null}`,
-		`{"name":[]}`, `{"name":true}`, `{"name":"../escape"}`, `{"name":"foo/bar"}`,
+		`{"name":[]}`, `{"name":true}`, `{"name":"../escape"}`, `{"name":"foo/bar"}`, `{"name":"MyNet"}`,
 		`{"name":"foo bar"}`, `{"name":"foo\nbar"}`, `{"name":"-leading"}`, `{"name":"dots.bad"}`,
 	} {
 		t.Run(content, func(t *testing.T) {

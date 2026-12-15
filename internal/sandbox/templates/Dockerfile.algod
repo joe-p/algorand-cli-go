@@ -30,7 +30,9 @@ RUN mkdir -p /runtime/bin /runtime/run && \
     cp -r installer/genesis /runtime/run/ && \
     cp installer/config.json.example /runtime/run/
 
-FROM debian:bookworm-20250630-slim
+# The runtime must share the builder's base: algod links glibc via cgo, and a
+# binary built against a newer glibc fails to start on an older one.
+FROM ubuntu:24.04
 ENV PATH=/node/bin:${PATH} ALGOD_PORT=8080 KMD_PORT=7833 ALGORAND_DATA=/algod/data
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
     update-ca-certificates && rm -rf /var/lib/apt/lists/* && \

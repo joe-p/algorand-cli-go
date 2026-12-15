@@ -78,12 +78,14 @@ func ComposeVersionCommand() []string {
 }
 
 var ansiColorPattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-var localnetNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// Compose project names may only contain lowercase letters, digits, underscores, and hyphens.
+var localnetNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // ValidateLocalnetName checks that a named LocalNet can safely be used as a directory name and Compose project suffix.
 func ValidateLocalnetName(name string) error {
 	if !localnetNamePattern.MatchString(name) {
-		return fmt.Errorf("name %q must contain only letters, digits, underscores, and hyphens and start with a letter or digit", name)
+		return fmt.Errorf("name %q must contain only lowercase letters, digits, underscores, and hyphens and start with a lowercase letter or digit", name)
 	}
 	return nil
 }
@@ -464,20 +466,27 @@ func (s *ComposeSandbox) Down() error {
 func (s *ComposeSandbox) Pull() error {
 	logger.Info("Fetching any container updates from DockerHub...")
 	services := ""
-	if s.hasSources() {
+	if s.HasSourceBuilds() {
 		if err := s.RebuildSources(); err != nil {
 			return err
 		}
-		for _, name := range []string{"algod", "conduit", "indexer-db", "indexer"} {
-			local := false
-			for _, spec := range s.sourceSpecs() {
-				if spec.name == name && spec.buildsImage() {
-					local = true
-				}
-			}
-			if !local {
+		// Locally built images can't be pulled; pull every other service,
+		// including any added to the compose file by hand.
+		result, err := s.runComposeCommand("config --services", log.Debug, "Failed to list LocalNet services")
+		if err != nil {
+			return err
+		}
+		local := map[string]bool{}
+		for _, spec := range s.sourceSpecs() {
+			local[spec.name] = spec.buildsImage()
+		}
+		for _, name := range splitLines(result.Output) {
+			if name = strings.TrimSpace(name); name != "" && !local[name] {
 				services += " " + name
 			}
+		}
+		if services == "" {
+			return nil
 		}
 	}
 	if _, err := s.runComposeCommand("pull --ignore-pull-failures --quiet"+services, log.Info, ""); err != nil {
@@ -587,28 +596,29 @@ func IsImageUpToDate(imageName string) bool {
 // CheckForNewImageVersions warns if newer LocalNet images are available, checking Docker Hub at most once a week
 // unless force is set.
 func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
-	// Default-image checks do not describe custom source/image selections.
-	if s.hasSources() {
+	// Only default images are checked; custom source/image selections are not
+	// published under the default names.
+	checkAlgod, checkIndexer := s.Source == nil, s.IndexerSource == nil
+	if !checkAlgod && !checkIndexer {
 		return
 	}
-	var state imageVersionCache
+	state, cached := getImageVersionCache()
 	if force || shouldCheckImageVersions() {
-		// Check Docker registry for new versions
-		state.IndexerOutdated = !IsImageUpToDate(IndexerImage)
-		state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
-		updateImageVersionCache(state)
-	} else {
-		// Use cached state
-		cached, ok := getImageVersionCache()
-		if !ok {
-			return
+		// Check Docker registry for new versions, keeping cached results for skipped images.
+		if checkIndexer {
+			state.IndexerOutdated = !IsImageUpToDate(IndexerImage)
 		}
-		state = cached
+		if checkAlgod {
+			state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
+		}
+		updateImageVersionCache(state)
+	} else if !cached {
+		return
 	}
-	if state.IndexerOutdated {
+	if checkIndexer && state.IndexerOutdated {
 		logger.Warning("indexer has a new version available, run `algorand localnet reset --update` to get the latest version")
 	}
-	if state.AlgodOutdated {
+	if checkAlgod && state.AlgodOutdated {
 		logger.Warning("algod has a new version available, run `algorand localnet reset --update` to get the latest version")
 	}
 }
