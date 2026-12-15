@@ -150,6 +150,9 @@ func runConfig(engineName string, force bool) error {
 		}
 	}
 	if hasActiveInstance {
+		if err := sb.ValidateConfiguration(); err != nil {
+			return err
+		}
 		if err := sb.Down(); err != nil {
 			return err
 		}
@@ -198,6 +201,10 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	if err != nil {
 		return err
 	}
+	if err := sb.ValidateConfiguration(); err != nil {
+		return err
+	}
+	var serviceChanges []*sandbox.ServiceChange
 	if localnetConfig != nil {
 		for _, service := range []struct {
 			name   string
@@ -208,17 +215,32 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			{"conduit", localnetConfig.ConduitSource},
 		} {
 			if service.source != nil {
-				if err := sb.ConfigureService(service.name, *service.source); err != nil {
+				change, err := sb.PrepareService(service.name, *service.source)
+				if err != nil {
 					return err
 				}
+				serviceChanges = append(serviceChanges, change)
 			}
+		}
+	}
+	for _, change := range serviceChanges {
+		if err := sb.BuildServiceChange(change); err != nil {
+			return err
 		}
 	}
 	status, err := sb.ComposeFileStatus()
 	if err != nil {
 		return err
 	}
-	sb.CheckForNewImageVersions(check)
+	sourceChangesPending := len(serviceChanges) > 0 && status != sandbox.Missing
+	if len(serviceChanges) > 0 && !sourceChangesPending {
+		if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
+			return err
+		}
+	}
+	if len(serviceChanges) == 0 || !sourceChangesPending {
+		sb.CheckForNewImageVersions(check)
+	}
 	switch {
 	case status == sandbox.Missing:
 		localnetLogger.Debug("LocalNet compose file does not exist yet; writing it out for the first time")
@@ -265,6 +287,11 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 				return err
 			}
 		}
+		if sourceChangesPending {
+			if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
+				return err
+			}
+		}
 		if err := sb.SetNetworkSettings(settings); err != nil {
 			return err
 		}
@@ -276,6 +303,11 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		return sb.Up()
 	}
 
+	if sourceChangesPending {
+		if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
+			return err
+		}
+	}
 	devMode := true
 	if devOverride != nil {
 		devMode = *devOverride
@@ -330,6 +362,9 @@ func runStop(legacy bool) error {
 func runReset(update bool, configPath string, check bool) error {
 	sb, err := sandboxOrDefault(configPath)
 	if err != nil {
+		return err
+	}
+	if err := sb.ValidateConfiguration(); err != nil {
 		return err
 	}
 	status, err := sb.ComposeFileStatus()
@@ -526,7 +561,8 @@ func localnetCommand() *cli.Command {
 						Key:  "force",
 						Opts: []string{"--force"},
 						Kind: cli.Flag,
-						Help: "Ignore the prompt to stop the LocalNet if it's already running.",
+						Help: "Skip confirmation prompts for restarting/recreating LocalNet to apply " +
+							"devMode/vFuture changes. Recreating an existing network clears all chain state.",
 					},
 					checkOption(),
 				},

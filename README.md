@@ -64,8 +64,9 @@ protocol without building an image:
 }
 ```
 
-- `name`: selects a named LocalNet instance, equivalent to `--name`. An explicit `--name` takes precedence. Without
-  either, the default LocalNet is used.
+- `name`: selects a named LocalNet instance, equivalent to `--name`. Names may contain letters, digits, underscores,
+  and hyphens, and must start with a letter or digit. An explicit `--name` takes precedence. Without either, the
+  default LocalNet is used.
 - `devMode`: enables developer mode (`true` by default).
 - `vFuture`: selects the `"future"` genesis consensus protocol when `true`; `false` uses algod's default protocol.
   Defaults to `false`. This is independent of developer mode and may enable experimental, unstable behavior.

@@ -78,6 +78,15 @@ func ComposeVersionCommand() []string {
 }
 
 var ansiColorPattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+var localnetNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// ValidateLocalnetName checks that a named LocalNet can safely be used as a directory name and Compose project suffix.
+func ValidateLocalnetName(name string) error {
+	if !localnetNamePattern.MatchString(name) {
+		return fmt.Errorf("name %q must contain only letters, digits, underscores, and hyphens and start with a letter or digit", name)
+	}
+	return nil
+}
 
 // splitLines splits text into lines like Python's str.splitlines.
 func splitLines(text string) []string {
@@ -121,11 +130,10 @@ type ComposeSandbox struct {
 	IndexerSource *ServiceSource
 	ConduitSource *ServiceSource
 	Settings      NetworkSettings
+	configErr     error
 }
 
-// New returns the sandbox with the given name (BaseName for the default) in configPath (default: the app config
-// directory), creating its directory if needed.
-func New(name, configPath string) (*ComposeSandbox, error) {
+func newComposeSandbox(name, configPath string, create bool) (*ComposeSandbox, error) {
 	fullName := BaseName
 	if name != BaseName {
 		fullName = BaseName + "_" + name
@@ -135,19 +143,38 @@ func New(name, configPath string) (*ComposeSandbox, error) {
 	}
 	s := &ComposeSandbox{Name: fullName, Directory: filepath.Join(configPath, fullName)}
 	if _, err := os.Stat(s.Directory); errors.Is(err, fs.ErrNotExist) {
+		if !create {
+			return s, nil
+		}
 		logger.Debug(fmt.Sprintf("The %s directory does not exist yet; creating it", s.Name))
 		if err := os.Mkdir(s.Directory, 0o755); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.loadSources(); err != nil {
-		return nil, err
-	}
-	if err := s.loadNetworkSettings(); err != nil {
-		return nil, err
-	}
 	return s, nil
 }
+
+func (s *ComposeSandbox) loadConfiguration() {
+	s.configErr = errors.Join(s.loadSources(), s.loadNetworkSettings())
+}
+
+// New returns the sandbox with the given name (BaseName for the default) in configPath (default: the app config
+// directory), creating its directory if needed. Saved metadata is loaded best-effort; call ValidateConfiguration
+// before relying on saved source or network settings.
+func New(name, configPath string) (*ComposeSandbox, error) {
+	if err := ValidateLocalnetName(name); err != nil {
+		return nil, err
+	}
+	s, err := newComposeSandbox(name, configPath, true)
+	if err != nil {
+		return nil, err
+	}
+	s.loadConfiguration()
+	return s, nil
+}
+
+// ValidateConfiguration reports malformed saved source or network settings metadata.
+func (s *ComposeSandbox) ValidateConfiguration() error { return s.configErr }
 
 func (s *ComposeSandbox) ComposeFilePath() string {
 	return filepath.Join(s.Directory, "docker-compose.yml")
@@ -218,7 +245,12 @@ func FromEnvironment() (*ComposeSandbox, error) {
 	if strings.HasPrefix(fullName, BaseName+"_") {
 		name = strings.ReplaceAll(fullName, BaseName+"_", "")
 	}
-	return New(name, filepath.Dir(configDir))
+	s, err := newComposeSandbox(name, filepath.Dir(configDir), false)
+	if err != nil {
+		return nil, err
+	}
+	s.loadConfiguration()
+	return s, nil
 }
 
 // legacySandboxes returns the running legacy algokit LocalNet compose projects.

@@ -39,7 +39,8 @@ func TestLocalnetConfigName(t *testing.T) {
 func TestLocalnetConfigRejectsInvalidName(t *testing.T) {
 	for _, content := range []string{
 		`{"name":""}`, `{"name":"   "}`, `{"name":123}`, `{"name":null}`,
-		`{"name":[]}`, `{"name":true}`,
+		`{"name":[]}`, `{"name":true}`, `{"name":"../escape"}`, `{"name":"foo/bar"}`,
+		`{"name":"foo bar"}`, `{"name":"foo\nbar"}`, `{"name":"-leading"}`, `{"name":"dots.bad"}`,
 	} {
 		t.Run(content, func(t *testing.T) {
 			env := setupLocalnet(t)
@@ -53,5 +54,17 @@ func TestLocalnetConfigRejectsInvalidName(t *testing.T) {
 				t.Error("invalid name created a LocalNet directory")
 			}
 		})
+	}
+}
+
+func TestLocalnetNameFlagRejectsUnsafeName(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	result := env.Invoke("", "localnet", "start", "--name", "../escape")
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "name")
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "escape")); !os.IsNotExist(err) {
+		t.Error("unsafe name created a directory outside the LocalNet config root")
 	}
 }

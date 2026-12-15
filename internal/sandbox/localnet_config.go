@@ -63,6 +63,9 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 		if strings.TrimSpace(value) == "" {
 			return invalid(fmt.Errorf("name must not be blank"))
 		}
+		if err := ValidateLocalnetName(value); err != nil {
+			return invalid(err)
+		}
 		config.Name = &value
 	}
 	for _, field := range []struct {

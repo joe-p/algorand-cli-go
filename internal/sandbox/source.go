@@ -92,24 +92,28 @@ func (s *ComposeSandbox) sourcePath(service string) string {
 }
 
 func (s *ComposeSandbox) loadSources() error {
+	var errs []error
 	for _, spec := range s.sourceSpecs() {
 		data, err := os.ReadFile(s.sourcePath(spec.name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		var source ServiceSource
 		if err := json.Unmarshal(data, &source); err != nil {
-			return fmt.Errorf("invalid %s source configuration: %w", spec.name, err)
+			errs = append(errs, fmt.Errorf("invalid %s source configuration: %w", spec.name, err))
+			continue
 		}
 		if err := source.validate(); err != nil {
-			return fmt.Errorf("invalid %s source configuration: %w", spec.name, err)
+			errs = append(errs, fmt.Errorf("invalid %s source configuration: %w", spec.name, err))
+			continue
 		}
 		*spec.source = &source
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (source *ServiceSource) image(service string) string {
@@ -117,17 +121,21 @@ func (source *ServiceSource) image(service string) string {
 	return fmt.Sprintf("algorand-%s:%x", service, hash[:12])
 }
 
-func (spec sourceSpec) imageDefinition() string {
-	if *spec.source == nil {
+func (spec sourceSpec) imageDefinitionFor(source *ServiceSource) string {
+	if source == nil {
 		return "    image: " + spec.image
 	}
-	if (*spec.source).Image != "" {
+	if source.Image != "" {
 		// JSON strings are valid YAML strings and prevent YAML interpretation
 		// of tags, digests, and other punctuation in an image reference.
-		image, _ := json.Marshal((*spec.source).Image)
+		image, _ := json.Marshal(source.Image)
 		return "    image: " + string(image)
 	}
-	return "    image: " + (*spec.source).image(spec.name) + "\n    pull_policy: never"
+	return "    image: " + source.image(spec.name) + "\n    pull_policy: never"
+}
+
+func (spec sourceSpec) imageDefinition() string {
+	return spec.imageDefinitionFor(*spec.source)
 }
 
 func (spec sourceSpec) buildsImage() bool {
@@ -149,64 +157,119 @@ func (s *ComposeSandbox) ConfigureServiceSource(service, repo, ref string) error
 	return s.ConfigureService(service, ServiceSource{Repo: repo, Ref: ref})
 }
 
-// ConfigureService selects a prebuilt image or source build. Other services and
-// user edits to the Compose configuration are left untouched.
-func (s *ComposeSandbox) ConfigureService(service string, selection ServiceSource) error {
-	for _, spec := range s.sourceSpecs() {
-		if spec.name == service {
-			return s.configureSource(spec, selection)
-		}
-	}
-	return fmt.Errorf("unknown source service %q", service)
+// ServiceChange is a validated and built service selection that has not yet been saved.
+type ServiceChange struct {
+	spec          sourceSpec
+	source        ServiceSource
+	oldDefinition string
+	newDefinition string
 }
 
-func (s *ComposeSandbox) configureSource(spec sourceSpec, selection ServiceSource) error {
-	source := ServiceSource{Repo: spec.repo, Ref: spec.ref}
-	if selection.Image != "" {
-		// Image selection replaces saved source settings, not merges with them.
-		source = selection
-	} else {
-		// Switching back from an image starts with source defaults. Partial
-		// updates to an existing source build retain its other saved fields.
-		if *spec.source != nil && (*spec.source).Image == "" {
-			source = **spec.source
+// PrepareService resolves and validates a service selection and verifies that
+// the existing Compose definition can be updated safely. It neither builds nor saves.
+func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource) (*ServiceChange, error) {
+	for _, spec := range s.sourceSpecs() {
+		if spec.name != service {
+			continue
 		}
-		if selection.Repo != "" {
-			source.Repo = selection.Repo
+		source := ServiceSource{Repo: spec.repo, Ref: spec.ref}
+		if selection.Image != "" {
+			// Image selection replaces saved source settings, not merges with them.
+			source = selection
+		} else {
+			// Switching back from an image starts with source defaults. Partial
+			// updates to an existing source build retain its other saved fields.
+			if *spec.source != nil && (*spec.source).Image == "" {
+				source = **spec.source
+			}
+			if selection.Repo != "" {
+				source.Repo = selection.Repo
+			}
+			if selection.Ref != "" {
+				source.Ref = selection.Ref
+			}
 		}
-		if selection.Ref != "" {
-			source.Ref = selection.Ref
+		if err := source.validate(); err != nil {
+			return nil, fmt.Errorf("invalid %s selection: %w", spec.name, err)
 		}
+		compose, err := os.ReadFile(s.ComposeFilePath())
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		oldDefinition := spec.imageDefinition()
+		if err == nil && !strings.Contains(string(compose), oldDefinition+"\n") {
+			return nil, fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", spec.name, spec.name, s.ComposeFilePath())
+		}
+		return &ServiceChange{
+			spec:          spec,
+			source:        source,
+			oldDefinition: oldDefinition,
+			newDefinition: spec.imageDefinitionFor(&source),
+		}, nil
 	}
-	if err := source.validate(); err != nil {
-		return fmt.Errorf("invalid %s selection: %w", spec.name, err)
+	return nil, fmt.Errorf("unknown source service %q", service)
+}
+
+// BuildServiceChange builds a source-based selection without saving it.
+func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
+	if change.source.Image != "" {
+		return nil
+	}
+	return buildServiceSource(change.spec, &change.source)
+}
+
+// ApplyServiceChanges commits one or more prepared selections, updating the
+// Compose definition once and leaving user edits elsewhere in it untouched.
+func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
+	if len(changes) == 0 {
+		return nil
 	}
 	compose, err := os.ReadFile(s.ComposeFilePath())
+	composeExists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	oldDefinition := spec.imageDefinition()
-	if err == nil && !strings.Contains(string(compose), oldDefinition+"\n") {
-		return fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", spec.name, spec.name, s.ComposeFilePath())
+	updated := string(compose)
+	if composeExists {
+		for _, change := range changes {
+			oldDefinition := change.oldDefinition + "\n"
+			if !strings.Contains(updated, oldDefinition) {
+				return fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", change.spec.name, change.spec.name, s.ComposeFilePath())
+			}
+			updated = strings.Replace(updated, oldDefinition, change.newDefinition+"\n", 1)
+		}
 	}
-	if source.Image == "" {
-		if err := buildServiceSource(spec, &source); err != nil {
+	for _, change := range changes {
+		data, err := json.MarshalIndent(change.source, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(s.sourcePath(change.spec.name), append(data, '\n'), 0o600); err != nil {
 			return err
 		}
 	}
-	data, err := json.MarshalIndent(source, "", "  ")
+	if composeExists {
+		if err := os.WriteFile(s.ComposeFilePath(), []byte(updated), 0o644); err != nil {
+			return err
+		}
+	}
+	for _, change := range changes {
+		*change.spec.source = &change.source
+	}
+	return nil
+}
+
+// ConfigureService selects a prebuilt image or source build. Other services and
+// user edits to the Compose configuration are left untouched.
+func (s *ComposeSandbox) ConfigureService(service string, selection ServiceSource) error {
+	change, err := s.PrepareService(service, selection)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.sourcePath(spec.name), append(data, '\n'), 0o600); err != nil {
+	if err := s.BuildServiceChange(change); err != nil {
 		return err
 	}
-	*spec.source = &source
-	if compose != nil {
-		updated := strings.Replace(string(compose), oldDefinition+"\n", spec.imageDefinition()+"\n", 1)
-		return os.WriteFile(s.ComposeFilePath(), []byte(updated), 0o644)
-	}
-	return nil
+	return s.ApplyServiceChanges([]*ServiceChange{change})
 }
 
 // RebuildSources refreshes all saved source refs. A nonce invalidates the clone

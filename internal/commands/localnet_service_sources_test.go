@@ -1,6 +1,7 @@
 package commands_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -189,4 +190,26 @@ func TestLocalnetAdditionalSourceBuildFailure(t *testing.T) {
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 		})
 	}
+}
+
+func TestLocalnetSourceBuildFailureIsAtomic(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	env.WriteLatestCompose("sandbox")
+	hash := sha256.Sum256([]byte(sandbox.DefaultIndexerRepo + "\x00feature/test"))
+	env.Proc.Set(fmt.Sprintf("docker build --tag algorand-indexer:%x", hash[:12]), nil, 1)
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"},"indexerSource":{"ref":"feature/test"}}`)
+	result := env.Invoke("", "localnet", "start", "--config", path)
+	assertExitCode(t, result, 1)
+	if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), "algod-source.json")); !os.IsNotExist(err) {
+		t.Error("failed multi-service build saved algod configuration")
+	}
+	if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), "indexer-source.json")); !os.IsNotExist(err) {
+		t.Error("failed multi-service build saved indexer configuration")
+	}
+	if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox") {
+		t.Error("failed multi-service build modified Compose configuration")
+	}
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 }

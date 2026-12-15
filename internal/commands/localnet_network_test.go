@@ -214,3 +214,18 @@ func TestLocalnetNetworkSettingsWithSource(t *testing.T) {
 		t.Error("combined config did not build algod")
 	}
 }
+
+func TestLocalnetOmittedNetworkSettingSurvivesRegeneration(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--no-dev"), 0)
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_foo", "localnet-settings.json")); !os.IsNotExist(err) {
+		t.Fatal("unexpected settings file before config start")
+	}
+	path := localnetConfigFile(env, `{"vFuture":true}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	env.MockRunningLocalnet("sandbox_foo")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
+	assertNetworkSettings(t, env, "sandbox_foo", false, true)
+}

@@ -267,6 +267,34 @@ func TestLocalnetConfigValidationBeforeChanges(t *testing.T) {
 	}
 }
 
+func TestLocalnetCorruptSavedMetadataDoesNotBlockStop(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockRunningLocalnet("sandbox")
+	env.WriteLatestCompose("sandbox")
+	env.WriteFile(filepath.Join(env.SandboxDir("sandbox"), "algod-source.json"), "{")
+	result := env.Invoke("", "localnet", "stop")
+	assertExitCode(t, result, 0)
+	assertRan(t, env, "docker compose stop", true)
+}
+
+func TestLocalnetDeclinedNetworkChangeDoesNotApplySources(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	env.WriteLatestCompose("sandbox_foo")
+	env.ConfirmAnswer = false
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"},"devMode":false}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	if got := env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_foo", "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox_foo") {
+		t.Error("declined network change modified Compose configuration")
+	}
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_foo", "algod-source.json")); !os.IsNotExist(err) {
+		t.Error("declined network change saved source configuration")
+	}
+	assertRan(t, env, "docker compose down", false)
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
+}
+
 func TestLocalnetConfigMissingFile(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockRunningLocalnet("sandbox")

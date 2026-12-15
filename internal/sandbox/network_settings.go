@@ -85,8 +85,28 @@ func (s *ComposeSandbox) NetworkSettingsChanged(settings NetworkSettings) (bool,
 	return updated != string(content), err
 }
 
-// SetNetworkSettings updates the network template and saves the selected toggles
-// so starts and regenerated configurations retain them.
+func networkSettingsFromTemplate(content string) (NetworkSettings, error) {
+	match := devModePattern.FindStringSubmatch(content)
+	if match == nil {
+		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis.DevMode")
+	}
+	devMode := match[1] == "true"
+	var template map[string]any
+	decoder := json.NewDecoder(strings.NewReader(strings.ReplaceAll(content, "NUM_ROUNDS", `"NUM_ROUNDS"`)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&template); err != nil {
+		return NetworkSettings{}, err
+	}
+	genesis, ok := template["Genesis"].(map[string]any)
+	if !ok {
+		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis")
+	}
+	vFuture := genesis["ConsensusProtocol"] == "future"
+	return NetworkSettings{DevMode: &devMode, VFuture: &vFuture}, nil
+}
+
+// SetNetworkSettings updates the network template and saves the effective toggles
+// so starts and regenerated configurations retain omitted settings too.
 func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
 	if err != nil {
@@ -96,7 +116,11 @@ func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(settings, "", "  ")
+	effective, err := networkSettingsFromTemplate(updated)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(effective, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -106,6 +130,6 @@ func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	if err := os.WriteFile(s.networkSettingsPath(), append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	s.Settings = settings
+	s.Settings = effective
 	return nil
 }
