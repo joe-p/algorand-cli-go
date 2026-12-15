@@ -8,17 +8,18 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/joe-p/algokit-cli-go/internal/cli"
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/engine"
-	"github.com/joe-p/algokit-cli-go/internal/log"
-	"github.com/joe-p/algokit-cli-go/internal/proc"
-	"github.com/joe-p/algokit-cli-go/internal/prompt"
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
-	"github.com/joe-p/algokit-cli-go/internal/versions"
+	"github.com/joe-p/algorand-cli-go/internal/cli"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/engine"
+	"github.com/joe-p/algorand-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/proc"
+	"github.com/joe-p/algorand-cli-go/internal/prompt"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/versions"
 )
 
-var localnetLogger = log.New("algokit.cli.localnet")
+var localnetLogger = log.New("algorand.cli.localnet")
 
 // ServiceNames are the LocalNet compose services, in the order they're reported by `localnet status`.
 var ServiceNames = []string{"algod", "conduit", "indexer-db", "indexer"}
@@ -72,7 +73,7 @@ func configDirOption(help string) *cli.Option {
 		Metavar: "DIRECTORY",
 		Help:    help,
 		DefaultFunc: func() (any, bool) {
-			value := os.Getenv("ALGOKIT_LOCALNET_CONFIG_DIR")
+			value := conf.Getenv("ALGORAND_LOCALNET_CONFIG_DIR")
 			return value, value != ""
 		},
 		Convert: func(value string) (string, error) {
@@ -179,7 +180,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	}
 	if sb != nil && fullName != sb.Name {
 		localnetLogger.Debug("LocalNet is already running.")
-		stop, err := prompt.Confirm("This will stop any running AlgoKit LocalNet instance. Are you sure?", true)
+		stop, err := prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
 		if err != nil {
 			return err
 		}
@@ -227,16 +228,16 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if hasName {
 			localnetLogger.Info(fmt.Sprintf("The named LocalNet configuration has been created in %s. \n"+
 				"You can edit the configuration by changing those files. "+
-				"Running `algokit localnet reset` will ensure the configuration is applied", sb.Directory))
+				"Running `algorand localnet reset` will ensure the configuration is applied", sb.Directory))
 		}
 	case status == sandbox.UpToDate:
 		localnetLogger.Debug("LocalNet compose file does not require updating")
 	case status == sandbox.OutOfDate && !hasName:
-		localnetLogger.Warning("LocalNet definition is out of date; please run `algokit localnet reset`")
+		localnetLogger.Warning("LocalNet definition is out of date; please run `algorand localnet reset`")
 	}
 	if hasName {
 		localnetLogger.Info("A named LocalNet is running, update checks are disabled. If you wish to synchronize " +
-			"with the latest version, run `algokit localnet reset --update`")
+			"with the latest version, run `algorand localnet reset --update`")
 	}
 
 	settings := sb.Settings
@@ -294,7 +295,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		return nil
 	}
 	restart, err := prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
-		"Otherwise, the next `algokit localnet reset` will restart with the new flag", boolLabel(devMode)), true)
+		"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(devMode)), true)
 	if err != nil || !restart {
 		return err
 	}
@@ -304,13 +305,16 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	return sb.Up()
 }
 
-func runStop() error {
+func runStop(legacy bool) error {
+	if legacy {
+		return sandbox.StopLegacy()
+	}
 	sb, err := sandbox.FromEnvironment()
 	if err != nil {
 		return err
 	}
 	if sb == nil {
-		localnetLogger.Debug("LocalNet is not running; run `algokit localnet start` to start the AlgoKit LocalNet")
+		localnetLogger.Debug("LocalNet is not running; run `algorand localnet start` to start the Algorand LocalNet")
 		return nil
 	}
 	status, err := sb.ComposeFileStatus()
@@ -390,7 +394,7 @@ func runStatus(check bool) error {
 	sb.CheckForNewImageVersions(check)
 
 	localnetLogger.Info("# container engine")
-	localnetLogger.Info("Name: " + log.Bold(engine.Get()) + " (change with `algokit localnet config`)")
+	localnetLogger.Info("Name: " + log.Bold(engine.Get()) + " (change with `algorand localnet config`)")
 
 	ps, err := sb.PS("")
 	if err != nil {
@@ -406,7 +410,7 @@ func runStatus(check bool) error {
 		_, ok := psByName[name]
 		return !ok
 	}) {
-		return clierr.New("LocalNet has not been initialized yet, please run 'algokit localnet start'")
+		return clierr.New("LocalNet has not been initialized yet, please run 'algorand localnet start'")
 	}
 
 	outputByName := map[string][]sandbox.StatusEntry{}
@@ -438,7 +442,7 @@ func runStatus(check bool) error {
 
 	// return non-zero if any container is not running
 	if !allRunning {
-		return clierr.New("At least one container isn't running; execute `algokit localnet start` to start the LocalNet")
+		return clierr.New("At least one container isn't running; execute `algorand localnet start` to start the LocalNet")
 	}
 	return nil
 }
@@ -468,13 +472,13 @@ func runLogs(follow bool, tail string) error {
 func localnetCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "localnet",
-		ShortHelp: "Manage the AlgoKit LocalNet.",
+		ShortHelp: "Manage the Algorand LocalNet.",
 		Before:    checkContainerEngine,
 		Commands: []*cli.Command{
 			{
 				Name:      "config",
-				ShortHelp: "Configure the container engine for AlgoKit LocalNet.",
-				Help:      "Set the default container engine for use by AlgoKit CLI to run LocalNet images.",
+				ShortHelp: "Configure the container engine for Algorand LocalNet.",
+				Help:      "Set the default container engine for use by Algorand CLI to run LocalNet images.",
 				Options: []*cli.Option{{
 					Key:  "force",
 					Opts: []string{"--force", "-f"},
@@ -489,14 +493,14 @@ func localnetCommand() *cli.Command {
 			},
 			{
 				Name:      "start",
-				ShortHelp: "Start the AlgoKit LocalNet.",
+				ShortHelp: "Start the Algorand LocalNet.",
 				Options: []*cli.Option{
 					{
 						Key:  "name",
 						Opts: []string{"--name", "-n"},
 						Kind: cli.Value,
 						Help: "Specify a name for a custom LocalNet instance. " +
-							"AlgoKit will not manage the configuration of named LocalNet instances, " +
+							"Algorand will not manage the configuration of named LocalNet instances, " +
 							"allowing developers to configure it in any way they need. Defaults to 'sandbox'.",
 					},
 					{
@@ -553,12 +557,18 @@ func localnetCommand() *cli.Command {
 			},
 			{
 				Name:      "stop",
-				ShortHelp: "Stop the AlgoKit LocalNet.",
-				Run:       func(*cli.Context) error { return runStop() },
+				ShortHelp: "Stop the Algorand LocalNet.",
+				Options: []*cli.Option{{
+					Key:  "legacy",
+					Opts: []string{"--legacy"},
+					Kind: cli.Flag,
+					Help: "Stop a legacy algokit LocalNet instance.",
+				}},
+				Run: func(ctx *cli.Context) error { return runStop(ctx.Bool("legacy")) },
 			},
 			{
 				Name:      "reset",
-				ShortHelp: "Reset the AlgoKit LocalNet.",
+				ShortHelp: "Reset the Algorand LocalNet.",
 				Options: []*cli.Option{
 					{
 						Key:           "update",
@@ -577,13 +587,13 @@ func localnetCommand() *cli.Command {
 			},
 			{
 				Name:      "status",
-				ShortHelp: "Check the status of the AlgoKit LocalNet.",
+				ShortHelp: "Check the status of the Algorand LocalNet.",
 				Options:   []*cli.Option{checkOption()},
 				Run:       func(ctx *cli.Context) error { return runStatus(ctx.Bool("check")) },
 			},
 			{
 				Name: "console",
-				ShortHelp: "Run the Algorand goal CLI against the AlgoKit LocalNet via a Bash console so you can " +
+				ShortHelp: "Run the Algorand goal CLI against the Algorand LocalNet via a Bash console so you can " +
 					"execute multiple goal commands and/or interact with a filesystem.",
 				Run: func(*cli.Context) error { return runGoal(true, false, nil) },
 			},

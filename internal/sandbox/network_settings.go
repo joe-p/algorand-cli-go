@@ -45,7 +45,7 @@ func networkTemplateWithSettings(content string, settings NetworkSettings) (stri
 		return content, nil
 	}
 	// The upstream template contains an unquoted NUM_ROUNDS placeholder.
-	const roundsPlaceholder = "__ALGOKIT_NUM_ROUNDS__"
+	const roundsPlaceholder = "__ALGORAND_NUM_ROUNDS__"
 	var template map[string]any
 	decoder := json.NewDecoder(strings.NewReader(strings.ReplaceAll(content, "NUM_ROUNDS", `"`+roundsPlaceholder+`"`)))
 	decoder.UseNumber()

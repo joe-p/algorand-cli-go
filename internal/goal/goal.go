@@ -1,5 +1,5 @@
-// Package goal maps file arguments for `algokit goal` into the algod container's goal_mount directory, equivalent to
-// algokit.core.goal.
+// Package goal maps file arguments for `algorand goal` into the algod container's goal_mount directory, equivalent to
+// the Python CLI's goal module.
 package goal
 
 import (
@@ -13,13 +13,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/conf"
-	"github.com/joe-p/algokit-cli-go/internal/engine"
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/engine"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
-var logger = log.New("algokit.core.goal")
+var logger = log.New("algorand.core.goal")
 
 // VolumeMountPathDocker is the goal_mount path inside the algod container (always a POSIX path).
 const VolumeMountPathDocker = "/root/goal_mount/"

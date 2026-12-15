@@ -1,4 +1,4 @@
-// Package versions parses and compares version numbers, equivalent to the helpers in algokit.core.utils.
+// Package versions parses and compares version numbers, equivalent to the Python CLI's utility helpers.
 package versions
 
 import (

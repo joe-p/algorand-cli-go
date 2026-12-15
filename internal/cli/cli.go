@@ -1,5 +1,5 @@
 // Package cli is a small command line framework that reproduces the parsing rules, help layout and error messages
-// of Python's click, so that this CLI behaves the same as the Python AlgoKit CLI.
+// of Python's click, so that this CLI behaves the same as the reference Python CLI.
 package cli
 
 import (
@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
 // OptionKind is the type of an Option.
@@ -111,7 +111,7 @@ type Context struct {
 	eager   []*Option
 }
 
-// Path returns the command path, e.g. "algokit localnet start".
+// Path returns the command path, e.g. "algorand localnet start".
 func (ctx *Context) Path() string {
 	if ctx.Parent == nil {
 		return ctx.Command.Name
@@ -140,7 +140,7 @@ func (ctx *Context) Value(key string) (any, bool) {
 // Args returns the values of a variadic argument.
 func (ctx *Context) Args(key string) []string { return ctx.args[key] }
 
-// Usage returns the command's usage line, e.g. "Usage: algokit localnet start [OPTIONS]".
+// Usage returns the command's usage line, e.g. "Usage: algorand localnet start [OPTIONS]".
 func (ctx *Context) Usage() string {
 	pieces := []string{"[OPTIONS]"}
 	if ctx.Command.isGroup() {
@@ -386,7 +386,7 @@ func (ctx *Context) parseArgs(args []string) ([]string, error) {
 // Execute parses args for the root command and runs the selected command.
 //
 // Unlike click, a subcommand's arguments (including --help) are parsed before its parent group's Before callback
-// runs, so `algokit localnet start --help` doesn't need a container engine.
+// runs, so `algorand localnet start --help` doesn't need a container engine.
 func Execute(root *Command, args []string) error {
 	ctx := &Context{Command: root}
 	var chain []*Context

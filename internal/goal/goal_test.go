@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/goal"
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/goal"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
 func TestIsPathOrFilename(t *testing.T) {

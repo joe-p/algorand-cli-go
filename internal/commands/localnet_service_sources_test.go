@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
 )
 
 func TestLocalnetAdditionalServiceSources(t *testing.T) {
@@ -56,7 +56,7 @@ func TestLocalnetAdditionalServiceSources(t *testing.T) {
 						t.Errorf("missing build arg %q: %v", arg, builds[0].Command)
 					}
 				}
-				if !strings.HasPrefix(builds[0].Command[3], "algokit-"+service.name+":") {
+				if !strings.HasPrefix(builds[0].Command[3], "algorand-"+service.name+":") {
 					t.Errorf("incorrect image tag: %v", builds[0].Command)
 				}
 				if _, err := os.Stat(context); !os.IsNotExist(err) {
@@ -70,7 +70,7 @@ func TestLocalnetAdditionalServiceSources(t *testing.T) {
 				if saved.Repo != repo || saved.Ref != ref {
 					t.Errorf("unexpected saved source: %+v", saved)
 				}
-				assertContains(t, env.ReadFile(filepath.Join(dir, "docker-compose.yml")), "image: algokit-"+service.name+":")
+				assertContains(t, env.ReadFile(filepath.Join(dir, "docker-compose.yml")), "image: algorand-"+service.name+":")
 				assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test"), 0)
 				if len(sourceBuilds(env)) != 1 {
 					t.Error("start without source config rebuilt an image")
@@ -132,7 +132,7 @@ func TestLocalnetServiceSourceCombinations(t *testing.T) {
 				}
 				compose := env.ReadFile(filepath.Join(env.SandboxDir("sandbox_test"), "docker-compose.yml"))
 				for name := range selected {
-					assertContains(t, compose, "image: algokit-"+name+":")
+					assertContains(t, compose, "image: algorand-"+name+":")
 				}
 				pull := "docker compose pull --ignore-pull-failures --quiet"
 				for _, name := range []string{"algod", "conduit", "indexer-db", "indexer"} {
@@ -180,7 +180,7 @@ func TestLocalnetAdditionalSourceBuildFailure(t *testing.T) {
 			result := env.Invoke("", "localnet", "start", "--config", path)
 			assertExitCode(t, result, 1)
 			assertContains(t, result.Output, "Failed to build "+service+" from source")
-			if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algokit_sandbox") {
+			if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox") {
 				t.Error("failed build changed Compose configuration")
 			}
 			if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), service+"-source.json")); !os.IsNotExist(err) {

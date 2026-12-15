@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/joe-p/algokit-cli-go/internal/engine"
-	"github.com/joe-p/algokit-cli-go/internal/log"
-	"github.com/joe-p/algokit-cli-go/internal/proc"
+	"github.com/joe-p/algorand-cli-go/internal/engine"
+	"github.com/joe-p/algorand-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/proc"
 )
 
 const (
@@ -114,7 +114,7 @@ func (s *ComposeSandbox) loadSources() error {
 
 func (source *ServiceSource) image(service string) string {
 	hash := sha256.Sum256([]byte(source.Repo + "\x00" + source.Ref))
-	return fmt.Sprintf("algokit-%s:%x", service, hash[:12])
+	return fmt.Sprintf("algorand-%s:%x", service, hash[:12])
 }
 
 func (spec sourceSpec) imageDefinition() string {
@@ -223,7 +223,7 @@ func (s *ComposeSandbox) RebuildSources() error {
 }
 
 func buildServiceSource(spec sourceSpec, source *ServiceSource) error {
-	dir, err := os.MkdirTemp("", "algokit-"+spec.name+"-build-")
+	dir, err := os.MkdirTemp("", "algorand-"+spec.name+"-build-")
 	if err != nil {
 		return err
 	}

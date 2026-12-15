@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
 func setupLocalnet(t *testing.T) *testsupport.Env {
@@ -108,7 +108,7 @@ func TestLocalnetHelpDoesntNeedContainerEngine(t *testing.T) {
 	env.Proc.NotFound("docker")
 	result := env.Invoke("", "localnet", "start", "--help")
 	assertExitCode(t, result, 0)
-	assertContains(t, result.Output, "Usage: algokit localnet start [OPTIONS]")
+	assertContains(t, result.Output, "Usage: algorand localnet start [OPTIONS]")
 	if len(env.Proc.Calls) != 0 {
 		t.Errorf("unexpected commands: %v", env.Proc.Commands())
 	}
@@ -152,7 +152,7 @@ func TestLocalnetStartNamed(t *testing.T) {
 
 	assertExitCode(t, result, 0)
 	composeYML := env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_test", "docker-compose.yml"))
-	if composeYML != sandbox.DockerComposeYAML("algokit_sandbox_test") {
+	if composeYML != sandbox.DockerComposeYAML("algorand_sandbox_test") {
 		t.Error("unexpected compose file for named LocalNet")
 	}
 	assertContains(t, result.Output, "The named LocalNet configuration has been created in {app_config}/sandbox_test.")
@@ -167,7 +167,7 @@ func TestLocalnetStartStopsDifferentRunningLocalnet(t *testing.T) {
 
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "other"), 0)
 
-	want := testsupport.ConfirmCall{Message: "This will stop any running AlgoKit LocalNet instance. Are you sure?", Default: true}
+	want := testsupport.ConfirmCall{Message: "This will stop any running Algorand LocalNet instance. Are you sure?", Default: true}
 	if !slices.Contains(env.ConfirmCalls, want) {
 		t.Errorf("confirm calls = %v", env.ConfirmCalls)
 	}
@@ -205,7 +205,7 @@ func TestLocalnetStartWarnsWhenOutOfDate(t *testing.T) {
 
 	result := env.Invoke("", "localnet", "start")
 
-	assertContains(t, result.Output, "WARNING: LocalNet definition is out of date; please run `algokit localnet reset`")
+	assertContains(t, result.Output, "WARNING: LocalNet definition is out of date; please run `algorand localnet reset`")
 }
 
 func TestLocalnetStartComposeWithoutAlgodConfigIsOutOfDate(t *testing.T) {
@@ -233,7 +233,7 @@ func TestLocalnetStartWarnsAboutNewImages(t *testing.T) {
 	if cache := readCache(t, env); !cache["indexer_outdated"] || !cache["algod_outdated"] {
 		t.Errorf("cache = %v", cache)
 	}
-	// the cache file is formatted like Python's json.dumps, since it's shared with the Python CLI
+	// the cache file is formatted like Python's json.dumps
 	if got := env.ReadFile(filepath.Join(env.AppStateDir(), "last-localnet-version-check")); got != `{"indexer_outdated": true, "algod_outdated": true}` {
 		t.Errorf("cache file = %s", got)
 	}
@@ -338,15 +338,41 @@ func TestLocalnetStartCustomConfigDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(customDir, "sandbox", "docker-compose.yml")); err != nil {
 		t.Error(err)
 	}
+}
 
+func TestLocalnetStartConfigDirFromEnv(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
 	envDir := filepath.Join(env.Root, "from-env")
 	if err := os.Mkdir(envDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ALGOKIT_LOCALNET_CONFIG_DIR", envDir)
+	t.Setenv("ALGORAND_LOCALNET_CONFIG_DIR", envDir)
 	assertExitCode(t, env.Invoke("", "localnet", "start"), 0)
 	if _, err := os.Stat(filepath.Join(envDir, "sandbox", "docker-compose.yml")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestLocalnetStartIgnoresLegacyConfigDirEnv(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
+	legacyDir := filepath.Join(env.Root, "legacy-env")
+	if err := os.Mkdir(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ALGOKIT_LOCALNET_CONFIG_DIR", legacyDir)
+
+	assertExitCode(t, env.Invoke("", "localnet", "start"), 0)
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox", "docker-compose.yml")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "sandbox", "docker-compose.yml")); !os.IsNotExist(err) {
+		t.Errorf("legacy config dir should not be used: %v", err)
 	}
 }
 
@@ -378,8 +404,8 @@ func TestLocalnetStartHealthCheckFails(t *testing.T) {
 	result := env.Invoke("", "localnet", "start")
 
 	assertExitCode(t, result, 0)
-	assertContains(t, result.Output, "AlgoKit LocalNet health check returned 500, waiting")
-	assertContains(t, result.Output, "WARNING: AlgoKit LocalNet failed to return a successful health check")
+	assertContains(t, result.Output, "Algorand LocalNet health check returned 500, waiting")
+	assertContains(t, result.Output, "WARNING: Algorand LocalNet failed to return a successful health check")
 }
 
 func TestLocalnetStopNotRunning(t *testing.T) {
@@ -387,7 +413,7 @@ func TestLocalnetStopNotRunning(t *testing.T) {
 	env.MockNoRunningLocalnet()
 	result := env.Invoke("", "localnet", "stop")
 	assertExitCode(t, result, 0)
-	assertContains(t, result.Output, "LocalNet is not running; run `algokit localnet start` to start the AlgoKit LocalNet")
+	assertContains(t, result.Output, "LocalNet is not running; run `algorand localnet start` to start the Algorand LocalNet")
 }
 
 func TestLocalnetStopNamed(t *testing.T) {
@@ -431,7 +457,7 @@ func TestLocalnetResetSyncsAndUpdates(t *testing.T) {
 	assertExitCode(t, result, 0)
 	assertContains(t, result.Output, "Syncing LocalNet configuration")
 	assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet", true)
-	if env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox", "docker-compose.yml")) != sandbox.DockerComposeYAML("algokit_sandbox") {
+	if env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox", "docker-compose.yml")) != sandbox.DockerComposeYAML("algorand_sandbox") {
 		t.Error("compose file wasn't synced")
 	}
 	if cache := readCache(t, env); cache["indexer_outdated"] || cache["algod_outdated"] {
@@ -450,7 +476,7 @@ func TestLocalnetResetNamedWithUpdate(t *testing.T) {
 	if len(env.ConfirmCalls) != 1 {
 		t.Errorf("confirm calls = %v", env.ConfirmCalls)
 	}
-	if env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_test", "docker-compose.yml")) != sandbox.DockerComposeYAML("algokit_sandbox_test") {
+	if env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_test", "docker-compose.yml")) != sandbox.DockerComposeYAML("algorand_sandbox_test") {
 		t.Error("named compose file wasn't reset")
 	}
 }
@@ -569,7 +595,7 @@ func TestLocalnetStatusMissingService(t *testing.T) {
 		service("algod", "running"), service("conduit", "running"), service("indexer-db", "running"))}, 0)
 	result := env.Invoke("", "localnet", "status")
 	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "Error: LocalNet has not been initialized yet, please run 'algokit localnet start'")
+	assertContains(t, result.Output, "Error: LocalNet has not been initialized yet, please run 'algorand localnet start'")
 }
 
 func TestLocalnetConfigRestartsActiveLocalnet(t *testing.T) {
@@ -640,7 +666,7 @@ func TestLocalnetConsole(t *testing.T) {
 
 	assertExitCode(t, env.Invoke("", "localnet", "console"), 0)
 
-	if got := env.Proc.LastCall().String(); got != "docker exec -it -w /root algokit_sandbox_algod bash" {
+	if got := env.Proc.LastCall().String(); got != "docker exec -it -w /root algorand_sandbox_algod bash" {
 		t.Errorf("console call = %s", got)
 	}
 }

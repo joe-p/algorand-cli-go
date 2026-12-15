@@ -5,23 +5,23 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/joe-p/algokit-cli-go/internal/cli"
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/engine"
-	"github.com/joe-p/algokit-cli-go/internal/goal"
-	"github.com/joe-p/algokit-cli-go/internal/log"
-	"github.com/joe-p/algokit-cli-go/internal/proc"
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/cli"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/engine"
+	"github.com/joe-p/algorand-cli-go/internal/goal"
+	"github.com/joe-p/algorand-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/proc"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
 )
 
-var goalLogger = log.New("algokit.cli.goal")
+var goalLogger = log.New("algorand.cli.goal")
 
 func goalCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "goal",
-		ShortHelp: "Run the Algorand goal CLI against the AlgoKit LocalNet.",
-		Help: "Run the Algorand goal CLI against the AlgoKit LocalNet.\n\n" +
-			"Look at https://dev.algorand.co/algokit/algokit-cli/goal for more information.",
+		ShortHelp: "Run the Algorand goal CLI against the Algorand LocalNet.",
+		Help: "Run the Algorand goal CLI against the Algorand LocalNet.\n\n" +
+			"Look at https://dev.algorand.co/algorand/algorand-cli/goal for more information.",
 		Options: []*cli.Option{
 			{
 				Key:  "console",
@@ -80,7 +80,7 @@ func runGoal(console, interactive bool, goalArgs []string) error {
 		return err
 	}
 	if status != sandbox.UpToDate && sb.Name == sandbox.BaseName {
-		return clierr.New("LocalNet definition is out of date; please run `algokit localnet reset` first!")
+		return clierr.New("LocalNet definition is out of date; please run `algorand localnet reset` first!")
 	}
 	ps, err := sb.PS("algod")
 	if err != nil {
@@ -94,7 +94,7 @@ func runGoal(console, interactive bool, goalArgs []string) error {
 	}
 
 	var result proc.Result
-	containerName := "algokit_" + sb.Name + "_algod"
+	containerName := "algorand_" + sb.Name + "_algod"
 	if console {
 		if len(goalArgs) > 0 {
 			goalLogger.Warning("--console opens an interactive shell, remaining arguments are being ignored")

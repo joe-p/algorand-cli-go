@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
 func assertNetworkSettings(t *testing.T, env *testsupport.Env, name string, devMode, future bool) {

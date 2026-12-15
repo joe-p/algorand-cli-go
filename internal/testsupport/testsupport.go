@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joe-p/algokit-cli-go/internal/commands"
-	"github.com/joe-p/algokit-cli-go/internal/conf"
-	"github.com/joe-p/algokit-cli-go/internal/httpx"
-	"github.com/joe-p/algokit-cli-go/internal/log"
-	"github.com/joe-p/algokit-cli-go/internal/proc"
-	"github.com/joe-p/algokit-cli-go/internal/prompt"
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/commands"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/httpx"
+	"github.com/joe-p/algorand-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/proc"
+	"github.com/joe-p/algorand-cli-go/internal/prompt"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
 )
 
 // CommandMock is the mocked behaviour of a command.
@@ -224,7 +224,7 @@ func Setup(t *testing.T) *Env {
 		"HOME": home, "USERPROFILE": home,
 		"XDG_CONFIG_HOME": configHome, "APPDATA": configHome,
 		"XDG_STATE_HOME": stateHome, "LOCALAPPDATA": stateHome,
-		"NO_COLOR": "", "ALGOKIT_LOCALNET_CONFIG_DIR": "", "COLUMNS": "80",
+		"NO_COLOR": "", "ALGORAND_LOCALNET_CONFIG_DIR": "", "ALGOKIT_LOCALNET_CONFIG_DIR": "", "COLUMNS": "80",
 	} {
 		t.Setenv(name, value)
 	}
@@ -287,7 +287,7 @@ func (e *Env) ReadFile(path string) string {
 // WriteLatestCompose writes the latest LocalNet definition for the named sandbox.
 func (e *Env) WriteLatestCompose(name string) {
 	dir := e.SandboxDir(name)
-	e.WriteFile(filepath.Join(dir, "docker-compose.yml"), sandbox.DockerComposeYAML("algokit_"+name))
+	e.WriteFile(filepath.Join(dir, "docker-compose.yml"), sandbox.DockerComposeYAML("algorand_"+name))
 	e.WriteFile(filepath.Join(dir, "algod_config.json"), sandbox.ConfigJSON())
 	e.WriteFile(filepath.Join(dir, "algod_network_template.json"), sandbox.AlgodNetworkTemplate())
 }
@@ -328,20 +328,30 @@ func (e *Env) MockLocalnetOutOfDate() {
 // MockRunningLocalnet mocks `docker compose ls` reporting the named sandbox (in the app config dir) as running.
 func (e *Env) MockRunningLocalnet(name string) {
 	composeFile, _ := json.Marshal(filepath.Join(e.AppConfigDir(), name, "docker-compose.yml"))
+	e.Proc.Set("docker compose ls --format json --filter name=algorand_sandbox*", []string{
+		fmt.Sprintf(`[{"Name": "algorand_%s", "Status": "running", "ConfigFiles": %s}]`, name, composeFile),
+	}, 0)
+	e.Proc.Set("docker compose ls --format json --filter name=algokit_sandbox*", []string{"[]"}, 0)
+}
+
+// MockNoRunningLocalnet mocks `docker compose ls` reporting no running LocalNet.
+func (e *Env) MockNoRunningLocalnet() {
+	e.Proc.Set("docker compose ls --format json --filter name=algorand_sandbox*", []string{"[]"}, 0)
+	e.Proc.Set("docker compose ls --format json --filter name=algokit_sandbox*", []string{"[]"}, 0)
+}
+
+// MockLegacyRunningLocalnet mocks `docker compose ls` reporting a running legacy sandbox.
+func (e *Env) MockLegacyRunningLocalnet(name string) {
+	composeFile, _ := json.Marshal(filepath.Join(e.AppConfigDir(), "..", "algokit", name, "docker-compose.yml"))
 	e.Proc.Set("docker compose ls --format json --filter name=algokit_sandbox*", []string{
 		fmt.Sprintf(`[{"Name": "algokit_%s", "Status": "running", "ConfigFiles": %s}]`, name, composeFile),
 	}, 0)
 }
 
-// MockNoRunningLocalnet mocks `docker compose ls` reporting no running LocalNet.
-func (e *Env) MockNoRunningLocalnet() {
-	e.Proc.Set("docker compose ls --format json --filter name=algokit_sandbox*", []string{"[]"}, 0)
-}
-
 // MockAlgodRunning mocks `docker compose ps algod` reporting algod as running.
 func (e *Env) MockAlgodRunning(name string) {
 	e.Proc.Set("docker compose ps algod --format json", []string{
-		fmt.Sprintf(`[{"Name": "algokit_%s_algod", "State": "running"}]`, name),
+		fmt.Sprintf(`[{"Name": "algorand_%s_algod", "State": "running"}]`, name),
 	}, 0)
 }
 
@@ -394,7 +404,7 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// PythonFixture returns an approved output file from the Python AlgoKit CLI's test-suite.
+// PythonFixture returns an approved output file from the reference CLI test-suite.
 func PythonFixture(t *testing.T, name string) string {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)

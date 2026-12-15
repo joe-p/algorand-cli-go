@@ -1,6 +1,6 @@
 // Package log provides console output and logging equivalent to the Python CLI's click/logging setup:
 // INFO and above (or DEBUG with -v) is echoed to the console, and everything is written to a rotating cli.log
-// in the app state directory (shared with the Python CLI).
+// in the app state directory.
 package log
 
 import (
@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/joe-p/algokit-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
 )
 
 type Level int

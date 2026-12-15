@@ -1,4 +1,4 @@
-// Package conf locates the AlgoKit config and state directories, which are shared with the Python CLI.
+// Package conf locates the Algorand config and state directories.
 package conf
 
 import (
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const PackageName = "algokit"
+const PackageName = "algorand"
 
 // ExpandUser expands a leading `~` to the user's home directory (equivalent to Path.expanduser).
 func ExpandUser(p string) string {
@@ -23,7 +23,8 @@ func ExpandUser(p string) string {
 }
 
 func relativeAppPath(baseDir string) string {
-	result := filepath.Join(ExpandUser(baseDir), PackageName)
+	root := ExpandUser(baseDir)
+	result := filepath.Join(root, PackageName)
 	_ = os.MkdirAll(result, 0o755)
 	// resolve path in case of UWP sandbox redirection
 	if resolved, err := filepath.EvalSymlinks(result); err == nil {

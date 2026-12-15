@@ -1,4 +1,4 @@
-module github.com/joe-p/algokit-cli-go
+module github.com/joe-p/algorand-cli-go
 
 go 1.25.3
 

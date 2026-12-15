@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
 )
 
 var imageServices = []struct{ name, key, repo string }{
@@ -92,7 +92,7 @@ func TestLocalnetSwitchBetweenImageAndSource(t *testing.T) {
 				}
 			}
 			compose := env.ReadFile(filepath.Join(env.SandboxDir("sandbox_test"), "docker-compose.yml"))
-			assertContains(t, compose, "image: algokit-"+service.name+":")
+			assertContains(t, compose, "image: algorand-"+service.name+":")
 			assertContains(t, compose, "pull_policy: never")
 			assertNotContains(t, compose, "custom:second")
 		})

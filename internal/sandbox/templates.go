@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// The templates are generated from the Python CLI's algokit.core.sandbox (get_config_json etc), and must match it
-// byte for byte: the Python CLI resets LocalNet if the files on disk differ from what it would generate.
+// The templates are generated from the Python CLI's sandbox module (get_config_json etc), and must match it byte for
+// byte: the Python CLI resets LocalNet if the files on disk differ from what it would generate.
 
 //go:embed templates/algod_config.json
 var configJSON string
@@ -40,7 +40,7 @@ func AlgodNetworkTemplate() string { return algodNetworkTemplate }
 func ConduitYAML() string { return conduitYAML }
 
 // DockerComposeYAML returns the docker compose definition for a LocalNet with the given compose project name
-// (e.g. algokit_sandbox).
+// (e.g. algorand_sandbox).
 func DockerComposeYAML(name string) string {
 	return dockerComposeYAMLWithPorts(name, DefaultAlgodPort, DefaultKMDPort, DefaultTealdbgPort)
 }

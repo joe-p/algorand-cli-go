@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
 func sourceBuilds(env *testsupport.Env) []testsupport.Call {
@@ -76,7 +76,7 @@ func TestLocalnetAlgodSource(t *testing.T) {
 				t.Errorf("saved source = %+v", source)
 			}
 			compose := env.ReadFile(filepath.Join(dir, "docker-compose.yml"))
-			assertContains(t, compose, "image: algokit-algod:")
+			assertContains(t, compose, "image: algorand-algod:")
 			assertContains(t, compose, "pull_policy: never")
 			assertNotContains(t, compose, "image: algorand/algod:latest")
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
@@ -137,7 +137,7 @@ func TestLocalnetAlgodSourceBuildFailurePreservesConfiguration(t *testing.T) {
 	assertExitCode(t, result, 1)
 	assertContains(t, result.Output, "Failed to build algod from source")
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
-	if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algokit_sandbox") {
+	if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox") {
 		t.Error("failed build modified compose configuration")
 	}
 	if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), "algod-source.json")); !os.IsNotExist(err) {
@@ -173,7 +173,7 @@ func TestLocalnetAlgodSourceReset(t *testing.T) {
 				if len(sourceBuilds(env)) != wantBuilds {
 					t.Errorf("build count = %d, want %d", len(sourceBuilds(env)), wantBuilds)
 				}
-				assertContains(t, env.ReadFile(filepath.Join(env.SandboxDir(fullName), "docker-compose.yml")), "image: algokit-algod:")
+				assertContains(t, env.ReadFile(filepath.Join(env.SandboxDir(fullName), "docker-compose.yml")), "image: algorand-algod:")
 				assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet", false)
 				assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet conduit indexer-db indexer", update)
 			})

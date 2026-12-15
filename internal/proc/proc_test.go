@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
 func TestLineSplitterUniversalNewlines(t *testing.T) {
@@ -98,7 +98,7 @@ func TestRunBadReturnCode(t *testing.T) {
 
 func TestRunNotFound(t *testing.T) {
 	captureLog(t, false)
-	_, err := Run([]string{"definitely-not-a-real-command-algokit"}, Options{})
+	_, err := Run([]string{"definitely-not-a-real-command-algorand"}, Options{})
 	var notFound *clierr.CommandNotFound
 	if !errors.As(err, &notFound) || !errors.Is(err, exec.ErrNotFound) {
 		t.Errorf("err = %v", err)
