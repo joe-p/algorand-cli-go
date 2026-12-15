@@ -34,6 +34,22 @@ func TestLocalnetConfigName(t *testing.T) {
 			t.Error("config name wasn't overridden by the name flag")
 		}
 	})
+
+	t.Run("sandbox name uses default LocalNet", func(t *testing.T) {
+		env := setupLocalnet(t)
+		env.MockNoRunningLocalnet()
+		env.MockHealthSuccess()
+		path := localnetConfigFile(env, `{"name":"sandbox"}`)
+		result := env.Invoke("", "localnet", "start", "--config", path)
+		assertExitCode(t, result, 0)
+		if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox")); err != nil {
+			t.Errorf("default LocalNet directory wasn't created: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_sandbox")); !os.IsNotExist(err) {
+			t.Error("sandbox name created a named LocalNet")
+		}
+		assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "sandbox"), 0)
+	})
 }
 
 func TestLocalnetConfigRejectsInvalidName(t *testing.T) {

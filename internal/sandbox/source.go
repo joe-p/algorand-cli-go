@@ -41,11 +41,28 @@ type ServiceSource struct {
 	Image string `json:"image,omitempty"`
 }
 
-func validateServiceImage(image string) error {
-	if image == "" || strings.ContainsRune(image, '$') || strings.IndexFunc(image, func(r rune) bool {
+func hasWhitespaceOrControl(value string) bool {
+	return strings.IndexFunc(value, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}) >= 0 {
+	}) >= 0
+}
+
+func validateServiceImage(image string) error {
+	if image == "" || strings.ContainsRune(image, '$') || hasWhitespaceOrControl(image) {
 		return fmt.Errorf("image must be a nonblank reference without whitespace or '$'")
+	}
+	return nil
+}
+
+func validateSourceText(field, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s must not be blank", field)
+	}
+	if hasWhitespaceOrControl(value) {
+		return fmt.Errorf("%s must not contain whitespace or control characters", field)
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("%s must not start with '-'", field)
 	}
 	return nil
 }
@@ -57,8 +74,11 @@ func (source ServiceSource) validate() error {
 		}
 		return validateServiceImage(source.Image)
 	}
-	if strings.TrimSpace(source.Repo) == "" || strings.TrimSpace(source.Ref) == "" {
-		return fmt.Errorf("source configuration requires repo and ref, or image")
+	if err := validateSourceText("repo", source.Repo); err != nil {
+		return err
+	}
+	if err := validateSourceText("ref", source.Ref); err != nil {
+		return err
 	}
 	return nil
 }
@@ -146,15 +166,33 @@ func (s *ComposeSandbox) hasSources() bool {
 	return s.Source != nil || s.IndexerSource != nil || s.ConduitSource != nil
 }
 
-// ConfigureAlgodSource builds before updating existing configuration. Omitted
-// fields retain saved values, or default to upstream/master on first use.
-func (s *ComposeSandbox) ConfigureAlgodSource(repo, ref string) error {
-	return s.ConfigureServiceSource("algod", repo, ref)
+// HasSourceBuilds reports whether any saved service selection must be built from source.
+func (s *ComposeSandbox) HasSourceBuilds() bool {
+	for _, spec := range s.sourceSpecs() {
+		if spec.buildsImage() {
+			return true
+		}
+	}
+	return false
 }
 
-// ConfigureServiceSource builds a service and saves its effective source.
-func (s *ComposeSandbox) ConfigureServiceSource(service, repo, ref string) error {
-	return s.ConfigureService(service, ServiceSource{Repo: repo, Ref: ref})
+// replaceImageDefinition replaces an image definition only when it starts at a
+// complete line boundary, so commented-out or manually altered definitions are left alone.
+func replaceImageDefinition(compose, oldDefinition, newDefinition string) (string, bool) {
+	oldBlock := oldDefinition + "\n"
+	newBlock := newDefinition + "\n"
+	offset := 0
+	for {
+		i := strings.Index(compose[offset:], oldBlock)
+		if i < 0 {
+			return compose, false
+		}
+		pos := offset + i
+		if pos == 0 || compose[pos-1] == '\n' {
+			return compose[:pos] + newBlock + compose[pos+len(oldBlock):], true
+		}
+		offset = pos + 1
+	}
 }
 
 // ServiceChange is a validated and built service selection that has not yet been saved.
@@ -197,8 +235,10 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 			return nil, err
 		}
 		oldDefinition := spec.imageDefinition()
-		if err == nil && !strings.Contains(string(compose), oldDefinition+"\n") {
-			return nil, fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", spec.name, spec.name, s.ComposeFilePath())
+		if err == nil {
+			if _, found := replaceImageDefinition(string(compose), oldDefinition, oldDefinition); !found {
+				return nil, fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", spec.name, spec.name, s.ComposeFilePath())
+			}
 		}
 		return &ServiceChange{
 			spec:          spec,
@@ -232,11 +272,11 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 	updated := string(compose)
 	if composeExists {
 		for _, change := range changes {
-			oldDefinition := change.oldDefinition + "\n"
-			if !strings.Contains(updated, oldDefinition) {
+			var found bool
+			updated, found = replaceImageDefinition(updated, change.oldDefinition, change.newDefinition)
+			if !found {
 				return fmt.Errorf("cannot configure %s source: the %s image definition has been customized in %s", change.spec.name, change.spec.name, s.ComposeFilePath())
 			}
-			updated = strings.Replace(updated, oldDefinition, change.newDefinition+"\n", 1)
 		}
 	}
 	for _, change := range changes {
@@ -259,19 +299,6 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 	return nil
 }
 
-// ConfigureService selects a prebuilt image or source build. Other services and
-// user edits to the Compose configuration are left untouched.
-func (s *ComposeSandbox) ConfigureService(service string, selection ServiceSource) error {
-	change, err := s.PrepareService(service, selection)
-	if err != nil {
-		return err
-	}
-	if err := s.BuildServiceChange(change); err != nil {
-		return err
-	}
-	return s.ApplyServiceChanges([]*ServiceChange{change})
-}
-
 // RebuildSources refreshes all saved source refs. A nonce invalidates the clone
 // layer so moving refs are fetched again, while base dependencies stay cached.
 func (s *ComposeSandbox) RebuildSources() error {
@@ -280,6 +307,25 @@ func (s *ComposeSandbox) RebuildSources() error {
 			if err := buildServiceSource(spec, *spec.source); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// ensureSourceImages rebuilds saved source selections when their local image is
+// missing, e.g. after switching container engines.
+func (s *ComposeSandbox) ensureSourceImages() error {
+	for _, spec := range s.sourceSpecs() {
+		if !spec.buildsImage() {
+			continue
+		}
+		source := *spec.source
+		result, err := proc.Run([]string{engine.Get(), "image", "inspect", source.image(spec.name), "--format", "{{.Id}}"}, proc.Options{})
+		if err == nil && result.ExitCode == 0 {
+			continue
+		}
+		if err := buildServiceSource(spec, source); err != nil {
+			return err
 		}
 	}
 	return nil

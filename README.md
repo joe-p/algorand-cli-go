@@ -42,8 +42,8 @@ It uses `algorand` config/state directories, logger names, and LocalNet containe
   with `algorand localnet stop --legacy` before using the `algorand_sandbox*` LocalNet. Stopping legacy containers is
   the only legacy behaviour supported.
 
-The LocalNet templates in `internal/sandbox/templates` are generated from the reference CLI and must match it byte
-for byte.
+The Compose, algod config, and network templates in `internal/sandbox/templates` are generated from the reference CLI
+and must match it byte for byte.
 
 ## LocalNet JSON configuration
 
@@ -76,9 +76,9 @@ configuration and survive subsequent starts and resets, including configuration 
 `--no-dev` overrides JSON/saved `devMode`. Changing an existing network's toggles prompts before recreating it and
 **clearing all chain state**; `--force` skips this confirmation. A new network needs no confirmation.
 
-Unknown fields, invalid booleans (including `null`), and invalid JSON are rejected before changing LocalNet. Relative
-configuration paths resolve from the current working directory; `--config-dir` separately controls where LocalNet
-state is stored. At least one setting must be provided.
+Unknown fields, invalid booleans (including `null`), `null` source objects or values, and invalid JSON are rejected
+before changing LocalNet. Relative configuration paths resolve from the current working directory; `--config-dir`
+separately controls where LocalNet state is stored. At least one setting must be provided.
 
 ### Using prebuilt images
 
@@ -140,9 +140,10 @@ these defaults on first use:
 | `indexerSource` | `algorand/indexer` | `main` |
 | `conduitSource` | `algorandfoundation/algokit-conduit-localnet-importer` | `main` |
 
-Set `repo` to select a fork. Blank values and unknown source fields are rejected. Conduit builds must register the
-`localnet_algod` importer used by LocalNet's pipeline configuration; plain `algorand/conduit` does not include it.
-The build validates this importer and fails with a diagnostic if it is missing.
+Set `repo` to select a fork. Blank values, whitespace or control characters, values starting with `-`, and unknown
+source fields are rejected. Conduit builds must register the `localnet_algod` importer used by LocalNet's pipeline
+configuration; plain `algorand/conduit` does not include it. The build validates this importer and fails with a
+diagnostic if it is missing.
 
 Including a repo/ref selection in `--config` builds that service's image before starting LocalNet. Omitted services and
 toggle-only configurations reuse their existing images. Builds run entirely in the configured container engine,
@@ -165,7 +166,8 @@ algorand localnet start --name foo --config config.json
 Ordinary `localnet reset` reuses the images; `localnet reset --update` rebuilds all saved source refs and pulls only
 the other service images. A reset destroys chain state. As before, `reset --update` on a named instance prompts before
 replacing its Compose configuration, but keeps the saved source selection and network toggles. Source-built LocalNets do not perform
-default published-image version checks and never pull over source-built service images.
+default published-image version checks and never pull over source-built service images. If a saved source image is
+missing locally, for example after switching container engines, `localnet start` rebuilds it automatically.
 
 Named instances are recommended, especially when sharing configuration with the Python CLI, which does not
 understand these source settings. Older refs must still provide a compatible build-script and runtime layout.

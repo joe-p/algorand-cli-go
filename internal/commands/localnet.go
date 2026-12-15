@@ -153,11 +153,17 @@ func runConfig(engineName string, force bool) error {
 		if err := sb.ValidateConfiguration(); err != nil {
 			return err
 		}
+		previousEngine := engine.Get()
 		if err := sb.Down(); err != nil {
 			return err
 		}
 		if err := engine.Save(engineName); err != nil {
 			return err
+		}
+		if engineName != previousEngine && sb.HasSourceBuilds() {
+			if err := sb.RebuildSources(); err != nil {
+				return err
+			}
 		}
 		if err := sb.WriteComposeFile(); err != nil {
 			return err
@@ -173,31 +179,13 @@ func runConfig(engineName string, force bool) error {
 }
 
 func runStart(name string, hasName bool, configPath string, devOverride *bool, force, check bool, localnetConfig *sandbox.LocalnetConfig) error {
-	sb, err := sandbox.FromEnvironment()
-	if err != nil {
-		return err
-	}
-	fullName := sandbox.BaseName
-	if hasName {
-		fullName = sandbox.BaseName + "_" + name
-	}
-	if sb != nil && fullName != sb.Name {
-		localnetLogger.Debug("LocalNet is already running.")
-		stop, err := prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
-		if err != nil {
-			return err
-		}
-		if !stop {
-			return clierr.New("LocalNet is already running. Please stop it first")
-		}
-		if err := sb.Stop(); err != nil {
-			return err
-		}
-	}
-	if !hasName {
+	if !hasName || name == sandbox.BaseName {
 		name = sandbox.BaseName
+		hasName = false
 	}
-	sb, err = sandbox.New(name, configPath)
+	// Validate the target name, saved metadata, and selections before stopping
+	// any running LocalNet or creating a directory.
+	sb, err := sandbox.Open(name, configPath)
 	if err != nil {
 		return err
 	}
@@ -223,14 +211,68 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			}
 		}
 	}
+
+	active, err := sandbox.FromEnvironment()
+	if err != nil {
+		return err
+	}
+	if active != nil && sandbox.FullName(name) != active.Name {
+		localnetLogger.Debug("LocalNet is already running.")
+		stop, err := prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
+		if err != nil {
+			return err
+		}
+		if !stop {
+			return clierr.New("LocalNet is already running. Please stop it first")
+		}
+		if err := active.Stop(); err != nil {
+			return err
+		}
+	}
+	if err := sb.EnsureDirectory(); err != nil {
+		return err
+	}
+
+	status, err := sb.ComposeFileStatus()
+	if err != nil {
+		return err
+	}
+
+	settings := sb.Settings
+	if localnetConfig != nil {
+		if localnetConfig.DevMode != nil {
+			settings.DevMode = localnetConfig.DevMode
+		}
+		if localnetConfig.VFuture != nil {
+			settings.VFuture = localnetConfig.VFuture
+		}
+	}
+	hasSettings := settings.DevMode != nil || settings.VFuture != nil
+	if hasSettings {
+		// Explicit CLI dev flags override the JSON and saved settings. Without
+		// an explicit flag, the saved value must not be replaced by a default.
+		if devOverride != nil {
+			settings.DevMode = devOverride
+		}
+	}
+	settingsChanged := false
+	if hasSettings && status != sandbox.Missing {
+		settingsChanged, err = sb.NetworkSettingsChanged(settings)
+		if err != nil {
+			return err
+		}
+		if settingsChanged && !force {
+			confirmed, err := prompt.Confirm("Changing LocalNet devMode/vFuture requires recreating the network and clearing all chain state. Continue?", true)
+			if err != nil || !confirmed {
+				return err
+			}
+		}
+	}
+
 	for _, change := range serviceChanges {
 		if err := sb.BuildServiceChange(change); err != nil {
 			return err
 		}
-	}
-	status, err := sb.ComposeFileStatus()
-	if err != nil {
-		return err
 	}
 	sourceChangesPending := len(serviceChanges) > 0 && status != sandbox.Missing
 	if len(serviceChanges) > 0 && !sourceChangesPending {
@@ -262,31 +304,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			"with the latest version, run `algorand localnet reset --update`")
 	}
 
-	settings := sb.Settings
-	if localnetConfig != nil {
-		if localnetConfig.DevMode != nil {
-			settings.DevMode = localnetConfig.DevMode
-		}
-		if localnetConfig.VFuture != nil {
-			settings.VFuture = localnetConfig.VFuture
-		}
-	}
-	if settings.DevMode != nil || settings.VFuture != nil {
-		// Explicit CLI dev flags override the JSON and saved settings. Without
-		// an explicit flag, the saved value must not be replaced by a default.
-		if devOverride != nil {
-			settings.DevMode = devOverride
-		}
-		changed, err := sb.NetworkSettingsChanged(settings)
-		if err != nil {
-			return err
-		}
-		if changed && status != sandbox.Missing && !force {
-			confirmed, err := prompt.Confirm("Changing LocalNet devMode/vFuture requires recreating the network and clearing all chain state. Continue?", true)
-			if err != nil || !confirmed {
-				return err
-			}
-		}
+	if hasSettings {
 		if sourceChangesPending {
 			if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
 				return err
@@ -295,7 +313,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if err := sb.SetNetworkSettings(settings); err != nil {
 			return err
 		}
-		if changed && status != sandbox.Missing {
+		if settingsChanged && status != sandbox.Missing {
 			if err := sb.Down(); err != nil {
 				return err
 			}

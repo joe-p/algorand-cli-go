@@ -133,29 +133,54 @@ type ComposeSandbox struct {
 	configErr     error
 }
 
-func newComposeSandbox(name, configPath string, create bool) (*ComposeSandbox, error) {
-	fullName := BaseName
-	if name != BaseName {
-		fullName = BaseName + "_" + name
+// FullName returns the Compose project and directory name for a LocalNet name.
+func FullName(name string) string {
+	if name == BaseName {
+		return BaseName
 	}
+	return BaseName + "_" + name
+}
+
+func newComposeSandbox(name, configPath string, create bool) (*ComposeSandbox, error) {
 	if configPath == "" {
 		configPath = conf.AppConfigDir()
 	}
-	s := &ComposeSandbox{Name: fullName, Directory: filepath.Join(configPath, fullName)}
-	if _, err := os.Stat(s.Directory); errors.Is(err, fs.ErrNotExist) {
-		if !create {
-			return s, nil
-		}
-		logger.Debug(fmt.Sprintf("The %s directory does not exist yet; creating it", s.Name))
-		if err := os.Mkdir(s.Directory, 0o755); err != nil {
+	s := &ComposeSandbox{Name: FullName(name), Directory: filepath.Join(configPath, FullName(name))}
+	if create {
+		if err := s.EnsureDirectory(); err != nil {
 			return nil, err
 		}
 	}
 	return s, nil
 }
 
+// EnsureDirectory creates the sandbox directory if it does not exist yet.
+func (s *ComposeSandbox) EnsureDirectory() error {
+	_, err := os.Stat(s.Directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		logger.Debug(fmt.Sprintf("The %s directory does not exist yet; creating it", s.Name))
+		return os.Mkdir(s.Directory, 0o755)
+	}
+	return err
+}
+
 func (s *ComposeSandbox) loadConfiguration() {
 	s.configErr = errors.Join(s.loadSources(), s.loadNetworkSettings())
+}
+
+// Open returns the sandbox with the given name in configPath without creating
+// its directory. Saved metadata is loaded best-effort; call ValidateConfiguration
+// before relying on saved source or network settings.
+func Open(name, configPath string) (*ComposeSandbox, error) {
+	if err := ValidateLocalnetName(name); err != nil {
+		return nil, err
+	}
+	s, err := newComposeSandbox(name, configPath, false)
+	if err != nil {
+		return nil, err
+	}
+	s.loadConfiguration()
+	return s, nil
 }
 
 // New returns the sandbox with the given name (BaseName for the default) in configPath (default: the app config
@@ -393,6 +418,9 @@ func (s *ComposeSandbox) runComposeCommand(args string, level log.Level, badRetu
 
 // Up starts LocalNet and waits for it to become healthy.
 func (s *ComposeSandbox) Up() error {
+	if err := s.ensureSourceImages(); err != nil {
+		return err
+	}
 	logger.Info("Starting Algorand LocalNet now...")
 	// Create the goal_mount bind mount source ourselves, otherwise Docker (on Linux) creates it owned by root and
 	// `algorand goal` can't copy files into it. (The Python CLI doesn't do this.)
