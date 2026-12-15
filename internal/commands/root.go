@@ -8,7 +8,6 @@ import (
 
 	"github.com/joe-p/algorand-cli-go/internal/cli"
 	"github.com/joe-p/algorand-cli-go/internal/clierr"
-	"github.com/joe-p/algorand-cli-go/internal/conf"
 	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
@@ -82,9 +81,6 @@ func Root() *cli.Command {
 // Main runs the CLI with the given arguments (excluding the program name), returning the process exit code.
 func Main(args []string) int {
 	log.Reset()
-	if err := conf.ValidateEnv(); err != nil {
-		return handleError(clierr.New("%v", err))
-	}
 	return handleError(cli.Execute(Root(), args))
 }
 

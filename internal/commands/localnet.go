@@ -249,7 +249,10 @@ func runStart(name string, hasName bool, configPath string, devMode, force, chec
 	return sb.Up()
 }
 
-func runStop() error {
+func runStop(legacy bool) error {
+	if legacy {
+		return sandbox.StopLegacy()
+	}
 	sb, err := sandbox.FromEnvironment()
 	if err != nil {
 		return err
@@ -471,7 +474,13 @@ func localnetCommand() *cli.Command {
 			{
 				Name:      "stop",
 				ShortHelp: "Stop the Algorand LocalNet.",
-				Run:       func(*cli.Context) error { return runStop() },
+				Options: []*cli.Option{{
+					Key:  "legacy",
+					Opts: []string{"--legacy"},
+					Kind: cli.Flag,
+					Help: "Stop a legacy algokit LocalNet instance.",
+				}},
+				Run: func(ctx *cli.Context) error { return runStop(ctx.Bool("legacy")) },
 			},
 			{
 				Name:      "reset",

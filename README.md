@@ -19,7 +19,7 @@ algorand [-v] [--color/--no-color] <command>
   goal [--console] [--interactive] [GOAL_ARGS...]
   localnet config [docker|podman] [-f]
   localnet start [-n NAME] [-P CONFIG_DIR] [-d/--no-dev] [--force] [--check]
-  localnet stop
+  localnet stop [--legacy]
   localnet reset [--update/--no-update] [-P CONFIG_DIR] [--check]
   localnet status [--check]
   localnet console
@@ -35,12 +35,11 @@ It uses `algorand` config/state directories, logger names, and LocalNet containe
   the `sandbox*/` compose directories and `active-container-engine`.
 - state: `$XDG_STATE_HOME/algorand` (`~/Library/Application Support/algorand` on macOS, `%LOCALAPPDATA%\algorand` on
   Windows). This holds `cli.log` (rotating debug log) and `last-localnet-version-check`.
-- `ALGORAND_LOCALNET_CONFIG_DIR` is honoured as the default for `--config-dir`. The legacy
-  `ALGOKIT_LOCALNET_CONFIG_DIR` is also supported as a fallback; setting both is an error.
-- If `~/.config/algorand` doesn't exist yet and the legacy `~/.config/algokit` directory does, its contents are
-  copied once on first use. The legacy directory is left untouched.
-- Running legacy `algokit_sandbox*` containers aren't managed: the CLI reports an error and asks you to stop and
-  remove them before using the new `algorand_sandbox*` LocalNet.
+- `ALGORAND_LOCALNET_CONFIG_DIR` is honoured as the default for `--config-dir`. Legacy `ALGOKIT_*` environment
+  variables are ignored, and the legacy `~/.config/algokit` directory is not copied or used.
+- Running legacy `algokit_sandbox*` containers aren't managed: the CLI reports an error and asks you to stop them
+  with `algorand localnet stop --legacy` before using the `algorand_sandbox*` LocalNet. Stopping legacy containers is
+  the only legacy behaviour supported.
 
 The LocalNet templates in `internal/sandbox/templates` are generated from the reference CLI and must match it byte
 for byte.

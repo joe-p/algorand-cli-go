@@ -187,9 +187,9 @@ func FromEnvironment() (*ComposeSandbox, error) {
 	legacyData := runningComposeProjects("algokit_sandbox*", true)
 	if len(legacyData) > 0 {
 		if len(data) > 0 {
-			return nil, clierr.New("Both legacy algokit_sandbox* and current algorand_sandbox* LocalNet containers are running; stop and remove the legacy containers before continuing")
+			return nil, clierr.New("Both legacy algokit_sandbox* and current algorand_sandbox* LocalNet containers are running; run 'algorand localnet stop --legacy' to stop the legacy containers before continuing")
 		}
-		return nil, clierr.New("Legacy algokit_sandbox* containers are running; stop and remove them with the previous CLI or 'docker compose down' before using Algorand LocalNet")
+		return nil, clierr.New("Legacy algokit_sandbox* containers are running; run 'algorand localnet stop --legacy' to stop them before using Algorand LocalNet")
 	}
 	if len(data) == 0 {
 		return nil, nil
@@ -203,6 +203,39 @@ func FromEnvironment() (*ComposeSandbox, error) {
 		name = strings.ReplaceAll(fullName, BaseName+"_", "")
 	}
 	return New(name, filepath.Dir(configDir))
+}
+
+// legacySandboxes returns the running legacy algokit LocalNet compose projects.
+func legacySandboxes() []*ComposeSandbox {
+	data := runningComposeProjects("algokit_sandbox*", false)
+	sandboxes := make([]*ComposeSandbox, 0, len(data))
+	for _, project := range data {
+		configFiles, _ := project["ConfigFiles"].(string)
+		configFile, _, _ := strings.Cut(configFiles, ",")
+		name, _ := project["Name"].(string)
+		if name == "" {
+			name = filepath.Base(filepath.Dir(configFile))
+		}
+		sandboxes = append(sandboxes, &ComposeSandbox{Name: name, Directory: filepath.Dir(configFile)})
+	}
+	return sandboxes
+}
+
+// StopLegacy stops every running legacy algokit LocalNet instance.
+func StopLegacy() error {
+	sandboxes := legacySandboxes()
+	if len(sandboxes) == 0 {
+		logger.Debug("Legacy Algokit LocalNet is not running")
+		return nil
+	}
+	logger.Info("Stopping legacy Algokit LocalNet now...")
+	for _, sb := range sandboxes {
+		if _, err := sb.runComposeCommand("stop", log.Info, "Failed to stop legacy Algokit LocalNet"); err != nil {
+			return err
+		}
+	}
+	logger.Info("Legacy Algokit LocalNet stopped.")
+	return nil
 }
 
 var devModePattern = regexp.MustCompile(`"DevMode":\s*(true|false)`)

@@ -341,40 +341,39 @@ func TestLocalnetStartCustomConfigDir(t *testing.T) {
 }
 
 func TestLocalnetStartConfigDirFromEnv(t *testing.T) {
-	for _, envName := range []string{"ALGORAND_LOCALNET_CONFIG_DIR", "ALGOKIT_LOCALNET_CONFIG_DIR"} {
-		t.Run(envName, func(t *testing.T) {
-			env := setupLocalnet(t)
-			env.MockNoRunningLocalnet()
-			env.MockLocalnetUpToDate()
-			env.MockHealthSuccess()
-			envDir := filepath.Join(env.Root, "from-env")
-			if err := os.Mkdir(envDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv(envName, envDir)
-			assertExitCode(t, env.Invoke("", "localnet", "start"), 0)
-			if _, err := os.Stat(filepath.Join(envDir, "sandbox", "docker-compose.yml")); err != nil {
-				t.Error(err)
-			}
-		})
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
+	envDir := filepath.Join(env.Root, "from-env")
+	if err := os.Mkdir(envDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ALGORAND_LOCALNET_CONFIG_DIR", envDir)
+	assertExitCode(t, env.Invoke("", "localnet", "start"), 0)
+	if _, err := os.Stat(filepath.Join(envDir, "sandbox", "docker-compose.yml")); err != nil {
+		t.Error(err)
 	}
 }
 
-func TestLocalnetStartRejectsConflictingConfigDirEnv(t *testing.T) {
+func TestLocalnetStartIgnoresLegacyConfigDirEnv(t *testing.T) {
 	env := setupLocalnet(t)
-	newDir := filepath.Join(env.Root, "new-env")
+	env.MockNoRunningLocalnet()
+	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
 	legacyDir := filepath.Join(env.Root, "legacy-env")
-	for _, dir := range []string{newDir, legacyDir} {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("ALGORAND_LOCALNET_CONFIG_DIR", newDir)
 	t.Setenv("ALGOKIT_LOCALNET_CONFIG_DIR", legacyDir)
 
-	result := env.Invoke("", "localnet", "start")
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "environment variables ALGORAND_LOCALNET_CONFIG_DIR and ALGOKIT_LOCALNET_CONFIG_DIR cannot both be set")
+	assertExitCode(t, env.Invoke("", "localnet", "start"), 0)
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox", "docker-compose.yml")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "sandbox", "docker-compose.yml")); !os.IsNotExist(err) {
+		t.Errorf("legacy config dir should not be used: %v", err)
+	}
 }
 
 func TestLocalnetStartRejectsMissingConfigDir(t *testing.T) {
