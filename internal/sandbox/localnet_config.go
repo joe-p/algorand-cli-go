@@ -19,7 +19,8 @@ type LocalnetConfig struct {
 	VFuture       *bool          `json:"vFuture,omitempty"`
 }
 
-// ReadLocalnetConfig validates the entire file before any LocalNet is changed.
+// ReadLocalnetConfig validates the file before any LocalNet is changed. The
+// name's value is validated separately, by ValidateLocalnetConfigName.
 // Relative paths are resolved against the CLI's working directory.
 func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 	file, err := os.Open(path)
@@ -73,12 +74,8 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 		if err != nil {
 			return invalid(err)
 		}
-		if strings.TrimSpace(value) == "" {
-			return invalid(fmt.Errorf("name must not be blank"))
-		}
-		if err := ValidateLocalnetName(value); err != nil {
-			return invalid(err)
-		}
+		// The name's value is checked only when it is used (see
+		// ValidateLocalnetConfigName), since an explicit --name overrides it.
 		config.Name = &value
 	}
 	for _, field := range []struct {
@@ -162,4 +159,16 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 		return invalid(fmt.Errorf("config must contain name, algodSource, indexerSource, conduitSource, devMode, or vFuture"))
 	}
 	return config, nil
+}
+
+// ValidateLocalnetConfigName checks the name from the LocalNet config at path
+// before it is used to select a LocalNet.
+func ValidateLocalnetConfigName(path, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("invalid LocalNet config %q: name must not be blank", path)
+	}
+	if err := ValidateLocalnetName(name); err != nil {
+		return fmt.Errorf("invalid LocalNet config %q: %w", path, err)
+	}
+	return nil
 }

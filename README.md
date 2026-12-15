@@ -65,7 +65,7 @@ protocol without building an image:
 ```
 
 - `name`: selects a named LocalNet instance, equivalent to `--name`. Names may contain lowercase letters, digits,
-  underscores, and hyphens, and must start with a lowercase letter or digit. An explicit `--name` takes precedence. Without either, the
+  underscores, and hyphens, and must start with a lowercase letter or digit. An explicit `--name` takes precedence, in which case the config's `name` is ignored. Without either, the
   default LocalNet is used.
 - `devMode`: enables developer mode (`true` by default).
 - `vFuture`: selects the `"future"` genesis consensus protocol when `true`; `false` uses algod's default protocol.
@@ -73,7 +73,7 @@ protocol without building an image:
 
 Omitted toggles retain existing settings. Toggles are saved in `localnet-settings.json` alongside the LocalNet
 configuration and survive subsequent starts and resets, including configuration regeneration. Explicit `--dev` or
-`--no-dev` overrides JSON/saved `devMode`. Changing an existing network's toggles prompts before recreating it and
+`--no-dev` overrides JSON/saved `devMode` and is saved the same way. Changing an existing network's toggles prompts before recreating it and
 **clearing all chain state**; `--force` skips this confirmation. A new network needs no confirmation. `--force` also skips the prompt to stop a different running LocalNet.
 
 Unknown fields, invalid booleans (including `null`), `null` source objects or values, and invalid JSON are rejected

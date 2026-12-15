@@ -222,9 +222,7 @@ func TestLocalnetOmittedNetworkSettingSurvivesRegeneration(t *testing.T) {
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--no-dev"), 0)
-	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_foo", "localnet-settings.json")); !os.IsNotExist(err) {
-		t.Fatal("unexpected settings file before config start")
-	}
+	assertContains(t, env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_foo", "localnet-settings.json")), `"devMode": false`)
 	path := localnetConfigFile(env, `{"vFuture":true}`)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
 	env.MockRunningLocalnet("sandbox_foo")

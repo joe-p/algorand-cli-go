@@ -437,9 +437,19 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if err != nil {
 			return err
 		}
-		if currentDevMode != devMode {
-			if err := sb.SetAlgodDevMode(devMode); err != nil {
+		if devOverride != nil {
+			// An explicit flag is saved like devMode from a config file, so it
+			// survives configuration regeneration whether or not other network
+			// settings were saved before.
+			if err := sb.SetNetworkSettings(sandbox.NetworkSettings{DevMode: devOverride}); err != nil {
 				return err
+			}
+		}
+		if currentDevMode != devMode {
+			if devOverride == nil {
+				if err := sb.SetAlgodDevMode(devMode); err != nil {
+					return err
+				}
 			}
 			// A new network starts with the flag already set; there is nothing to restart.
 			if status != sandbox.Missing {
@@ -466,12 +476,18 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 
-	// From here the network is recreated (or started) with the new images.
-	committed = true
 	if resetRequired && status != sandbox.Missing {
+		// A failed Down leaves the existing network in place, so the deferred
+		// rollback still restores its images and configuration.
 		if err := sb.Down(); err != nil {
 			return err
 		}
+	}
+	// From here the network is recreated (or started) with the new images, so
+	// the images they replaced are no longer needed.
+	committed = true
+	for _, change := range serviceChanges {
+		sb.DiscardPreviousImage(change)
 	}
 	return sb.Up()
 }
@@ -517,13 +533,14 @@ func runReset(update bool, configPath string, check bool) error {
 			return err
 		}
 	case sb.Name == sandbox.BaseName:
+		var rebuild *sandbox.SourceRebuild
 		if update {
 			// Build before stopping LocalNet so a failed build leaves it running.
-			if err := sb.RebuildSources(); err != nil {
+			if rebuild, err = sb.RebuildSources(); err != nil {
 				return err
 			}
 		}
-		if err := sb.Down(); err != nil {
+		if err := downAfterRebuild(sb, rebuild); err != nil {
 			return err
 		}
 		if status != sandbox.UpToDate {
@@ -549,10 +566,11 @@ func runReset(update bool, configPath string, check bool) error {
 		if !confirmed {
 			return clierr.New("LocalNet configuration has not been reset")
 		}
-		if err := sb.RebuildSources(); err != nil {
+		rebuild, err := sb.RebuildSources()
+		if err != nil {
 			return err
 		}
-		if err := sb.Down(); err != nil {
+		if err := downAfterRebuild(sb, rebuild); err != nil {
 			return err
 		}
 		if err := sb.WriteComposeFile(); err != nil {
@@ -567,6 +585,21 @@ func runReset(update bool, configPath string, check bool) error {
 		}
 	}
 	return sb.Up()
+}
+
+// downAfterRebuild removes LocalNet's containers after a source rebuild. If that
+// fails, the rebuilt tags are pointed back at their previous images, so a later
+// plain start doesn't recreate containers from the new images and lose chain
+// state. Otherwise the previous images are no longer used and are removed.
+func downAfterRebuild(sb *sandbox.ComposeSandbox, rebuild *sandbox.SourceRebuild) error {
+	if err := sb.Down(); err != nil {
+		if restoreErr := rebuild.Restore(); restoreErr != nil {
+			localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
+		}
+		return err
+	}
+	rebuild.DiscardPrevious()
+	return nil
 }
 
 func runStatus(check bool) error {
@@ -728,6 +761,9 @@ func localnetCommand() *cli.Command {
 							return clierr.New("%s", err)
 						}
 						if localnetConfig.Name != nil && !hasName {
+							if err := sandbox.ValidateLocalnetConfigName(path, *localnetConfig.Name); err != nil {
+								return clierr.New("%s", err)
+							}
 							name, hasName = *localnetConfig.Name, true
 						}
 					}

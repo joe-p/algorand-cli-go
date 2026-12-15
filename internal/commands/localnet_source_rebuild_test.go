@@ -81,6 +81,42 @@ func TestLocalnetSourceRebuildNewCommitPromptsBeforeReset(t *testing.T) {
 	}
 	assertRan(t, env, "docker compose down", true)
 	assertRan(t, env, "docker image rm sha256:new", false)
+	// The replaced image is no longer used once the network is recreated.
+	assertRan(t, env, "docker image rm sha256:old", true)
+}
+
+func TestLocalnetResetUpdateRemovesReplacedSourceImage(t *testing.T) {
+	env, _ := prepareRebuiltSource(t, commitB)
+	env.MockRunningLocalnet("sandbox_foo")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
+	assertRan(t, env, "docker compose down", true)
+	assertRan(t, env, "docker image rm sha256:old", true)
+	if slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
+		t.Errorf("successful reset restored the previous image: %v", env.Proc.Commands())
+	}
+}
+
+func TestLocalnetResetUpdateDownFailureRestoresSourceImage(t *testing.T) {
+	env, _ := prepareRebuiltSource(t, commitB)
+	env.MockRunningLocalnet("sandbox_foo")
+	env.Proc.NotFound("docker compose down")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 1)
+	if !slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
+		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
+	}
+	assertRan(t, env, "docker image rm sha256:new", true)
+	assertRan(t, env, "docker image rm sha256:old", false)
+}
+
+func TestLocalnetStartDownFailureRestoresSourceImage(t *testing.T) {
+	env, path := prepareRebuiltSource(t, commitB)
+	env.Proc.NotFound("docker compose down")
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"), 1)
+	if !slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
+		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
+	}
+	assertRan(t, env, "docker image rm sha256:old", false)
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 }
 
 func TestLocalnetSourceRebuildNewCommitForceResetsWithoutPrompt(t *testing.T) {
@@ -100,6 +136,7 @@ func TestLocalnetSourceRebuildNewCommitDeclinedKeepsPreviousImage(t *testing.T) 
 		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
 	}
 	assertRan(t, env, "docker image rm sha256:new", true)
+	assertRan(t, env, "docker image rm sha256:old", false)
 	assertRan(t, env, "docker compose down", false)
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
 }

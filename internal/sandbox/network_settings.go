@@ -30,7 +30,9 @@ func (s *ComposeSandbox) loadNetworkSettings() error {
 		return err
 	}
 	if err := json.Unmarshal(data, &s.Settings); err != nil {
-		return fmt.Errorf("invalid saved LocalNet settings: %w", err)
+		return fmt.Errorf("invalid saved LocalNet settings in %s: %w; fix or delete the file "+
+			"(deleting it reverts devMode and vFuture to their defaults the next time the configuration is regenerated)",
+			s.networkSettingsPath(), err)
 	}
 	return nil
 }

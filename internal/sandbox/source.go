@@ -128,13 +128,18 @@ func (s *ComposeSandbox) loadSources() error {
 			errs = append(errs, err)
 			continue
 		}
+		invalid := func(err error) error {
+			return fmt.Errorf("invalid %s source configuration in %s: %w; fix or delete the file "+
+				"(deleting it reverts %s to the published image; run `algorand localnet reset` afterwards)",
+				spec.name, s.sourcePath(spec.name), err, spec.name)
+		}
 		var source ServiceSource
 		if err := json.Unmarshal(data, &source); err != nil {
-			errs = append(errs, fmt.Errorf("invalid %s source configuration: %w", spec.name, err))
+			errs = append(errs, invalid(err))
 			continue
 		}
 		if err := source.validate(); err != nil {
-			errs = append(errs, fmt.Errorf("invalid %s source configuration: %w", spec.name, err))
+			errs = append(errs, invalid(err))
 			continue
 		}
 		*spec.source = &source
@@ -306,10 +311,16 @@ func (change *ServiceChange) ImageReplaced() bool {
 // one, the existing image is kept so running containers are not recreated.
 func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
 	change.previousImage = ""
-	if change.source.Image != "" {
-		return nil
-	}
 	engineName := engine.Get()
+	if change.source.Image != "" {
+		// The published default image is handled by the normal pull workflow.
+		if change.useDefault {
+			return nil
+		}
+		// Make sure the image exists now, while any running network is still
+		// intact, rather than failing to pull it after the network is torn down.
+		return ensureImageAvailable(engineName, change.spec.name, change.source.Image)
+	}
 	tag := change.spec.tag(&change.source)
 	before := localImageID(engineName, tag)
 	var beforeCommit, beforeDockerfile string
@@ -348,6 +359,35 @@ func (s *ComposeSandbox) RestorePreviousImage(change *ServiceChange) error {
 	return nil
 }
 
+// DiscardPreviousImage removes the image the change's last build replaced, once
+// the network no longer uses it. It is best effort: the image is only an
+// untagged leftover.
+func (s *ComposeSandbox) DiscardPreviousImage(change *ServiceChange) {
+	if change.previousImage == "" {
+		return
+	}
+	removeImage(engine.Get(), change.previousImage)
+	change.previousImage = ""
+}
+
+// removeImage removes a local image, ignoring failures (e.g. it is still in use).
+func removeImage(engineName, image string) {
+	_, _ = proc.Run([]string{engineName, "image", "rm", image}, proc.Options{})
+}
+
+// ensureImageAvailable pulls image unless it already exists locally.
+func ensureImageAvailable(engineName, service, image string) error {
+	if localImageID(engineName, image) != "" {
+		return nil
+	}
+	logger.Info(fmt.Sprintf("Pulling %s image %s...", service, image))
+	_, err := proc.Run([]string{engineName, "pull", image}, proc.Options{
+		StdoutLogLevel:            log.Debug,
+		BadReturnCodeErrorMessage: fmt.Sprintf("Failed to pull the %s image %s; LocalNet was not changed", service, image),
+	})
+	return err
+}
+
 // restoreImage retags previous as tag and removes the now-untagged rebuilt image.
 func restoreImage(engineName, previous, rebuilt, tag string) error {
 	if _, err := proc.Run([]string{engineName, "tag", previous, tag}, proc.Options{
@@ -357,7 +397,7 @@ func restoreImage(engineName, previous, rebuilt, tag string) error {
 	}
 	if rebuilt != "" && rebuilt != previous {
 		// Best effort: the rebuilt image is only a dangling duplicate now.
-		_, _ = proc.Run([]string{engineName, "image", "rm", rebuilt}, proc.Options{})
+		removeImage(engineName, rebuilt)
 	}
 	return nil
 }
@@ -503,19 +543,63 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// SourceRebuild records the images a RebuildSources call replaced under their
+// tags. A nil *SourceRebuild replaced nothing.
+type SourceRebuild struct {
+	engineName string
+	replaced   []replacedImage
+}
+
+type replacedImage struct{ tag, previous string }
+
 // RebuildSources refreshes all saved source refs. The build nonce (see
 // buildNonce) invalidates the clone layer when a moving ref has advanced, while
-// base dependencies stay cached.
-func (s *ComposeSandbox) RebuildSources() error {
-	engineName := engine.Get()
+// base dependencies stay cached. If a build fails, images already rebuilt are
+// restored. Callers must Restore the result if they don't go on to recreate the
+// network, or DiscardPrevious once it no longer uses the previous images.
+func (s *ComposeSandbox) RebuildSources() (*SourceRebuild, error) {
+	rebuild := &SourceRebuild{engineName: engine.Get()}
 	for _, spec := range s.sourceSpecs() {
-		if spec.buildsImage() {
-			if err := buildServiceSource(engineName, spec, *spec.source); err != nil {
-				return err
+		if !spec.buildsImage() {
+			continue
+		}
+		tag := spec.tag(*spec.source)
+		before := localImageID(rebuild.engineName, tag)
+		if err := buildServiceSource(rebuild.engineName, spec, *spec.source); err != nil {
+			if restoreErr := rebuild.Restore(); restoreErr != nil {
+				logger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
 			}
+			return nil, err
+		}
+		if before != "" && localImageID(rebuild.engineName, tag) != before {
+			rebuild.replaced = append(rebuild.replaced, replacedImage{tag: tag, previous: before})
 		}
 	}
-	return nil
+	return rebuild, nil
+}
+
+// Restore points every rebuilt tag back at the image it had before the rebuild.
+func (r *SourceRebuild) Restore() error {
+	if r == nil {
+		return nil
+	}
+	var errs []error
+	for _, image := range r.replaced {
+		errs = append(errs, restoreImage(r.engineName, image.previous, localImageID(r.engineName, image.tag), image.tag))
+	}
+	r.replaced = nil
+	return errors.Join(errs...)
+}
+
+// DiscardPrevious removes the images the rebuild replaced (best effort).
+func (r *SourceRebuild) DiscardPrevious() {
+	if r == nil {
+		return
+	}
+	for _, image := range r.replaced {
+		removeImage(r.engineName, image.previous)
+	}
+	r.replaced = nil
 }
 
 // dockerfileLabel records which Dockerfile built a local source image, so images
