@@ -417,6 +417,11 @@ func (s *ComposeSandbox) runComposeCommand(args string, level log.Level, badRetu
 
 // Up starts LocalNet and waits for it to become healthy.
 func (s *ComposeSandbox) Up() error {
+	// Malformed saved selections would otherwise leave source images unbuilt
+	// and fail later with an unhelpful image-not-found error.
+	if err := s.ValidateConfiguration(); err != nil {
+		return err
+	}
 	if err := s.EnsureSourceImages(engine.Get()); err != nil {
 		return err
 	}
@@ -491,6 +496,11 @@ func (s *ComposeSandbox) Pull() error {
 		return err
 	}
 	// Only the default images that were pulled are now known to be current.
+	if s.IndexerSource != nil && s.Source != nil {
+		// Neither default image was pulled. Rewriting the cache would make the
+		// older check time read back as the file's (new) modification time.
+		return nil
+	}
 	state, _ := getImageVersionCache()
 	now := time.Now()
 	if s.IndexerSource == nil {

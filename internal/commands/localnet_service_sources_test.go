@@ -1,7 +1,6 @@
 package commands_test
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -199,8 +198,7 @@ func TestLocalnetSourceBuildFailureIsAtomic(t *testing.T) {
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	env.WriteLatestCompose("sandbox")
-	hash := sha256.Sum256([]byte(sandbox.DefaultIndexerRepo + "\x00feature/test"))
-	env.Proc.Set(fmt.Sprintf("docker build --tag algorand-indexer:%x", hash[:12]), nil, 1)
+	env.Proc.Set("docker build --tag "+sandbox.SourceImageTag("sandbox", "indexer", sandbox.DefaultIndexerRepo, "feature/test"), nil, 1)
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"},"indexerSource":{"ref":"feature/test"}}`)
 	result := env.Invoke("", "localnet", "start", "--config", path)
 	assertExitCode(t, result, 1)

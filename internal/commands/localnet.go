@@ -164,8 +164,11 @@ func runConfig(engineName string, force bool) error {
 		if err := engine.Save(engineName); err != nil {
 			return err
 		}
-		if err := sb.WriteComposeFile(); err != nil {
-			return err
+		// Named LocalNets are user-managed; don't overwrite their hand edits.
+		if sb.Name == sandbox.BaseName {
+			if err := sb.WriteComposeFile(); err != nil {
+				return err
+			}
 		}
 		if err := sb.Up(); err != nil {
 			return err
@@ -226,6 +229,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 	hasSettings := settings.DevMode != nil || settings.VFuture != nil
+	baseSettings := settings
 	if hasSettings {
 		// Explicit CLI dev flags override the JSON and saved settings. Without
 		// an explicit flag, the saved value must not be replaced by a default.
@@ -238,14 +242,26 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// network leaves the remaining services out of sync with the chain, so the
 	// whole network has to be recreated. Ask before building or stopping anything.
 	var resetReasons []string
+	// devOnlyChange is set when the only settings change comes from an explicit
+	// --dev/--no-dev flag. Like a DevMode change without saved settings, it may
+	// be declined while still starting the existing network.
+	devOnlyChange := false
 	if status != sandbox.Missing {
 		if hasSettings {
 			settingsChanged, err := sb.NetworkSettingsChanged(settings)
 			if err != nil {
 				return err
 			}
-			if settingsChanged {
+			baseChanged := settingsChanged
+			if settingsChanged && devOverride != nil {
+				if baseChanged, err = sb.NetworkSettingsChanged(baseSettings); err != nil {
+					return err
+				}
+			}
+			if baseChanged {
 				resetReasons = append(resetReasons, "devMode/vFuture")
+			} else if settingsChanged {
+				devOnlyChange = true
 			}
 		}
 		for _, change := range serviceChanges {
@@ -265,15 +281,35 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			return clierr.New("LocalNet configuration was not changed")
 		}
 	}
+	if devOnlyChange {
+		restart := resetRequired || force
+		if !restart {
+			restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
+				"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(*settings.DevMode)), true)
+			if err != nil {
+				return err
+			}
+		}
+		// Declining still starts LocalNet, keeping the existing network.
+		resetRequired = restart
+	}
 
-	// A build can move an existing tag to a new image. Until the network is
-	// deliberately recreated below, any failure or early return must put the
-	// previous images back; otherwise a later plain start would silently
-	// recreate containers from the new image and lose chain state.
+	// A build can move an existing tag to a new image, and the steps below
+	// rewrite the compose file, saved selections and network settings. Until
+	// the network is deliberately recreated, any failure or early return must
+	// put the previous images and configuration back; otherwise a later plain
+	// start would run a mismatched configuration or silently recreate
+	// containers from the new image and lose chain state.
 	committed := false
+	var restoreConfiguration func() error
 	defer func() {
 		if err == nil || committed {
 			return
+		}
+		if restoreConfiguration != nil {
+			if restoreErr := restoreConfiguration(); restoreErr != nil {
+				localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous LocalNet configuration: %v", restoreErr))
+			}
 		}
 		for _, change := range serviceChanges {
 			if change.ImageReplaced() {
@@ -326,7 +362,10 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	if err != nil {
 		return err
 	}
-	if active != nil && sandbox.FullName(name) != active.Name {
+	// Ask now, but only stop the other LocalNet once this one's configuration
+	// has been applied, so a failure before then leaves it running.
+	stopActive := active != nil && sandbox.FullName(name) != active.Name
+	if stopActive {
 		localnetLogger.Debug("LocalNet is already running.")
 		stop := force
 		if !force {
@@ -338,11 +377,11 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if !stop {
 			return clierr.New("LocalNet is already running. Please stop it first")
 		}
-		if err := active.Stop(); err != nil {
-			return err
-		}
 	}
 	if err := sb.EnsureDirectory(); err != nil {
+		return err
+	}
+	if restoreConfiguration, err = sb.SnapshotConfiguration(); err != nil {
 		return err
 	}
 
@@ -386,6 +425,9 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if err := sb.SetNetworkSettings(settings); err != nil {
 			return err
 		}
+		if devOnlyChange && !resetRequired {
+			localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(*settings.DevMode)))
+		}
 	} else {
 		devMode := true
 		if devOverride != nil {
@@ -415,6 +457,12 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 				// Declining still starts LocalNet, keeping the existing network.
 				resetRequired = restart
 			}
+		}
+	}
+
+	if stopActive {
+		if err := active.Stop(); err != nil {
+			return err
 		}
 	}
 

@@ -103,3 +103,18 @@ func TestSetNetworkSettingsRestoresTemplateOnFailure(t *testing.T) {
 		t.Error("network template changed although the settings were not saved")
 	}
 }
+
+func TestUpRejectsMalformedSourceConfiguration(t *testing.T) {
+	env := testsupport.Setup(t)
+	env.WriteLatestCompose("sandbox")
+	env.WriteFile(filepath.Join(env.SandboxDir("sandbox"), "indexer-source.json"), "{not json")
+	err := newSandbox(t).Up()
+	if err == nil || !strings.Contains(err.Error(), "invalid indexer source configuration") {
+		t.Errorf("Up() error = %v, want invalid indexer source configuration", err)
+	}
+	for _, call := range env.Proc.Commands() {
+		if strings.Contains(call, "compose up") {
+			t.Errorf("Up ran compose with malformed configuration: %s", call)
+		}
+	}
+}

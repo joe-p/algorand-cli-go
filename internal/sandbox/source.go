@@ -90,7 +90,11 @@ type AlgodSource = ServiceSource
 
 type sourceSpec struct {
 	name, repo, ref, image, dockerfile string
-	source                             **ServiceSource
+	// instance is the full name of the LocalNet the spec belongs to. It keys
+	// local image tags so rebuilding one LocalNet never replaces the image
+	// another LocalNet runs.
+	instance string
+	source   **ServiceSource
 }
 
 func (s *ComposeSandbox) sourceSpecs() []sourceSpec {
@@ -103,9 +107,9 @@ func (s *ComposeSandbox) sourceSpecs() []sourceSpec {
 		"{{VALIDATE}}", "RUN /out/conduit list | grep -q localnet_algod || { echo 'Conduit source must include the localnet_algod importer' >&2; exit 1; }",
 	).Replace(serviceDockerfile)
 	return []sourceSpec{
-		{"algod", DefaultAlgodRepo, DefaultAlgodRef, AlgorandImage, algodDockerfile, &s.Source},
-		{"indexer", DefaultIndexerRepo, DefaultIndexerRef, IndexerImage, indexerDockerfile, &s.IndexerSource},
-		{"conduit", DefaultConduitRepo, DefaultConduitRef, ConduitImage, conduitDockerfile, &s.ConduitSource},
+		{"algod", DefaultAlgodRepo, DefaultAlgodRef, AlgorandImage, algodDockerfile, s.Name, &s.Source},
+		{"indexer", DefaultIndexerRepo, DefaultIndexerRef, IndexerImage, indexerDockerfile, s.Name, &s.IndexerSource},
+		{"conduit", DefaultConduitRepo, DefaultConduitRef, ConduitImage, conduitDockerfile, s.Name, &s.ConduitSource},
 	}
 }
 
@@ -138,9 +142,16 @@ func (s *ComposeSandbox) loadSources() error {
 	return errors.Join(errs...)
 }
 
-func (source *ServiceSource) image(service string) string {
-	hash := sha256.Sum256([]byte(source.Repo + "\x00" + source.Ref))
+// SourceImageTag returns the local tag of a source-built service image. The tag
+// is specific to the LocalNet (instance is its full name), so LocalNets that
+// build the same repo and ref never share, and so never replace, each other's image.
+func SourceImageTag(instance, service, repo, ref string) string {
+	hash := sha256.Sum256([]byte(instance + "\x00" + repo + "\x00" + ref))
 	return fmt.Sprintf("algorand-%s:%x", service, hash[:12])
+}
+
+func (spec sourceSpec) tag(source *ServiceSource) string {
+	return SourceImageTag(spec.instance, spec.name, source.Repo, source.Ref)
 }
 
 func (spec sourceSpec) imageDefinitionFor(source *ServiceSource) string {
@@ -153,7 +164,7 @@ func (spec sourceSpec) imageDefinitionFor(source *ServiceSource) string {
 		image, _ := json.Marshal(source.Image)
 		return "    image: " + string(image)
 	}
-	return "    image: " + source.image(spec.name) + "\n    pull_policy: never"
+	return "    image: " + spec.tag(source) + "\n    pull_policy: never"
 }
 
 func (spec sourceSpec) imageDefinition() string {
@@ -299,7 +310,7 @@ func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
 		return nil
 	}
 	engineName := engine.Get()
-	tag := change.source.image(change.spec.name)
+	tag := change.spec.tag(&change.source)
 	before := localImageID(engineName, tag)
 	var beforeCommit, beforeDockerfile string
 	if before != "" {
@@ -329,7 +340,7 @@ func (s *ComposeSandbox) RestorePreviousImage(change *ServiceChange) error {
 		return nil
 	}
 	engineName := engine.Get()
-	tag := change.source.image(change.spec.name)
+	tag := change.spec.tag(&change.source)
 	if err := restoreImage(engineName, change.previousImage, localImageID(engineName, tag), tag); err != nil {
 		return err
 	}
@@ -526,7 +537,7 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 			continue
 		}
 		source := *spec.source
-		result, err := proc.Run([]string{engineName, "image", "inspect", source.image(spec.name),
+		result, err := proc.Run([]string{engineName, "image", "inspect", spec.tag(source),
 			"--format", `{{index .Config.Labels "` + dockerfileLabel + `"}}`}, proc.Options{StdoutOnly: true})
 		if err != nil {
 			return err
@@ -540,7 +551,7 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		}
 		// Inspect also fails when the engine itself is unavailable; only build
 		// when the engine confirms the image doesn't exist.
-		if err := ensureImageMissing(engineName, source.image(spec.name), result.Output+result.Stderr); err != nil {
+		if err := ensureImageMissing(engineName, spec.tag(source), result.Output+result.Stderr); err != nil {
 			return err
 		}
 		if err := buildServiceSource(engineName, spec, source); err != nil {
@@ -612,7 +623,7 @@ func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSourc
 	if spec.name == "algod" {
 		prefix = "ALGOD"
 	}
-	_, err = proc.Run([]string{engineName, "build", "--tag", source.image(spec.name),
+	_, err = proc.Run([]string{engineName, "build", "--tag", spec.tag(source),
 		"--label", dockerfileLabel + "=" + spec.dockerfileHash(),
 		"--build-arg", prefix + "_REPO=" + source.Repo,
 		"--build-arg", prefix + "_REF=" + source.Ref,
@@ -620,4 +631,49 @@ func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSourc
 		StdoutLogLevel: log.Info, BadReturnCodeErrorMessage: "Failed to build " + spec.name + " from source",
 	})
 	return err
+}
+
+// SnapshotConfiguration records the LocalNet's generated and saved
+// configuration files. The returned function puts every one of them back as it
+// was (removing files that did not exist), so a start that fails partway
+// leaves the compose file, saved selections and network settings in agreement.
+func (s *ComposeSandbox) SnapshotConfiguration() (restore func() error, err error) {
+	paths := []string{
+		s.ComposeFilePath(), s.ConduitFilePath(), s.AlgodConfigFilePath(),
+		s.AlgodNetworkTemplateFilePath(), s.networkSettingsPath(),
+	}
+	for _, spec := range s.sourceSpecs() {
+		paths = append(paths, s.sourcePath(spec.name))
+	}
+	type saved struct {
+		data   []byte
+		mode   os.FileMode
+		exists bool
+	}
+	files := make([]saved, len(paths))
+	for i, path := range paths {
+		info, statErr := os.Stat(path)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return nil, statErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, readErr
+		}
+		files[i] = saved{data: data, mode: info.Mode().Perm(), exists: true}
+	}
+	return func() error {
+		var errs []error
+		for i, path := range paths {
+			if files[i].exists {
+				errs = append(errs, writeFileAtomic(path, files[i].data, files[i].mode))
+			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}, nil
 }
