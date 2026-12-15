@@ -104,3 +104,22 @@ func TestRunNotFound(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestRunStdoutOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	buf := captureLog(t, true)
+
+	result, err := Run([]string{"sh", "-c", "echo out; echo err >&2"}, Options{StdoutOnly: true})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Output != "out\n" || result.Stderr != "err\n" {
+		t.Errorf("result = %+v", result)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte("DEBUG: sh: err\n")) {
+		t.Errorf("stderr was not logged: %q", buf.String())
+	}
+}

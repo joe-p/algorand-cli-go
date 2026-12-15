@@ -28,6 +28,20 @@ func buildArg(t *testing.T, call testsupport.Call, flag string) string {
 // the same config with the rebuilt image coming from newCommit.
 func startRebuiltSource(t *testing.T, newCommit string, confirm bool, args ...string) *testsupport.Env {
 	t.Helper()
+	env, path := prepareRebuiltSource(t, newCommit)
+	env.ConfirmAnswer = confirm
+	assertExitCode(t, env.Invoke("", append([]string{"localnet", "start", "--name", "foo", "--config", path}, args...)...), 0)
+	if len(sourceBuilds(env)) != 1 {
+		t.Fatalf("rerun did not rebuild: %v", env.Proc.Commands())
+	}
+	return env
+}
+
+// prepareRebuiltSource creates a LocalNet named foo with an algod source build
+// and mocks the next build of the same config to produce an image from
+// newCommit. It returns the config path for the rerun.
+func prepareRebuiltSource(t *testing.T, newCommit string) (*testsupport.Env, string) {
+	t.Helper()
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
@@ -45,12 +59,7 @@ func startRebuiltSource(t *testing.T, newCommit string, confirm bool, args ...st
 	env.Proc.Set("docker build", nil, 0, func() { env.Proc.Set(idInspect, []string{"sha256:new"}, 0) })
 	env.Proc.Calls = nil
 	env.ConfirmCalls = nil
-	env.ConfirmAnswer = confirm
-	assertExitCode(t, env.Invoke("", append([]string{"localnet", "start", "--name", "foo", "--config", path}, args...)...), 0)
-	if len(sourceBuilds(env)) != 1 {
-		t.Fatalf("rerun did not rebuild: %v", env.Proc.Commands())
-	}
-	return env
+	return env, path
 }
 
 func TestLocalnetSourceRebuildSameCommitKeepsChain(t *testing.T) {

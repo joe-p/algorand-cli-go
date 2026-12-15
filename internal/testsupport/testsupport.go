@@ -29,6 +29,7 @@ import (
 type CommandMock struct {
 	ExitCode   int
 	Output     []string
+	Stderr     []string
 	NotFound   bool
 	SideEffect func()
 }
@@ -59,6 +60,13 @@ func (m *ProcMock) Set(prefix string, output []string, exitCode int, sideEffect 
 	if len(sideEffect) > 0 {
 		mock.SideEffect = sideEffect[0]
 	}
+	m.mocks[prefix] = mock
+}
+
+// SetStderr adds stderr lines to the existing mock for prefix, written after its stdout.
+func (m *ProcMock) SetStderr(prefix string, stderr []string) {
+	mock := m.mocks[prefix]
+	mock.Stderr = stderr
 	m.mocks[prefix] = mock
 }
 
@@ -100,6 +108,12 @@ func (m *ProcMock) execute(spec proc.Spec) (int, error) {
 				line += "\n"
 			}
 			_, _ = io.WriteString(spec.Stdout, line)
+		}
+		for _, line := range mock.Stderr {
+			if !strings.HasSuffix(line, "\n") {
+				line += "\n"
+			}
+			_, _ = io.WriteString(spec.Stderr, line)
 		}
 	}
 	return mock.ExitCode, nil
@@ -197,7 +211,9 @@ type Env struct {
 	HTTP *HTTPMock
 	// ConfirmAnswer is the answer given to confirmation prompts.
 	ConfirmAnswer bool
-	ConfirmCalls  []ConfirmCall
+	// ConfirmFunc, if set, answers confirmation prompts instead of ConfirmAnswer.
+	ConfirmFunc  func(message string) bool
+	ConfirmCalls []ConfirmCall
 }
 
 // Setup creates an isolated test environment, restored when the test completes.
@@ -235,6 +251,9 @@ func Setup(t *testing.T) *Env {
 	httpx.Client = &http.Client{Transport: env.HTTP}
 	prompt.Confirm = func(message string, defaultValue bool) (bool, error) {
 		env.ConfirmCalls = append(env.ConfirmCalls, ConfirmCall{message, defaultValue})
+		if env.ConfirmFunc != nil {
+			return env.ConfirmFunc(message), nil
+		}
 		return env.ConfirmAnswer, nil
 	}
 	sandbox.HealthCheckTimings.AlgodWait = 100 * time.Millisecond

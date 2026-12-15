@@ -373,7 +373,7 @@ func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 		// If config files are corrupted or malformed, treat as out of date
 		return OutOfDate, nil
 	}
-	expected, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings)
+	expected, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings, s.Settings)
 	if err != nil {
 		return OutOfDate, err
 	}
@@ -389,7 +389,7 @@ func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 
 // WriteComposeFile writes out the latest LocalNet definition.
 func (s *ComposeSandbox) WriteComposeFile() error {
-	networkTemplate, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings)
+	networkTemplate, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings, s.Settings)
 	if err != nil {
 		return err
 	}
@@ -467,7 +467,10 @@ func (s *ComposeSandbox) Pull() error {
 		// Source images are rebuilt separately (RebuildSources), before
 		// LocalNet is stopped. Locally built images can't be pulled; pull every other service,
 		// including any added to the compose file by hand.
-		result, err := s.runComposeCommand("config --services", log.Debug, "Failed to list LocalNet services")
+		// Parse stdout only: engines such as Podman print notices on stderr.
+		result, err := proc.Run([]string{engine.Get(), "compose", "config", "--services"}, proc.Options{
+			Dir: s.Directory, StdoutOnly: true, BadReturnCodeErrorMessage: "Failed to list LocalNet services",
+		})
 		if err != nil {
 			return err
 		}

@@ -177,7 +177,7 @@ func runConfig(engineName string, force bool) error {
 	return nil
 }
 
-func runStart(name string, hasName bool, configPath string, devOverride *bool, force, check bool, localnetConfig *sandbox.LocalnetConfig) error {
+func runStart(name string, hasName bool, configPath string, devOverride *bool, force, check bool, localnetConfig *sandbox.LocalnetConfig) (err error) {
 	if !hasName || name == sandbox.BaseName {
 		name = sandbox.BaseName
 		hasName = false
@@ -266,6 +266,24 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 
+	// A build can move an existing tag to a new image. Until the network is
+	// deliberately recreated below, any failure or early return must put the
+	// previous images back; otherwise a later plain start would silently
+	// recreate containers from the new image and lose chain state.
+	committed := false
+	defer func() {
+		if err == nil || committed {
+			return
+		}
+		for _, change := range serviceChanges {
+			if change.ImageReplaced() {
+				if restoreErr := sb.RestorePreviousImage(change); restoreErr != nil {
+					localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous %s image: %v", change.Service(), restoreErr))
+				}
+			}
+		}
+	}()
+
 	// Build before stopping any running LocalNet so a failed build leaves it running.
 	var rebuilt []*sandbox.ServiceChange
 	for _, change := range serviceChanges {
@@ -333,8 +351,6 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
 			return err
 		}
-	}
-	if len(serviceChanges) == 0 || status == sandbox.Missing {
 		sb.CheckForNewImageVersions(check)
 	}
 	switch {
@@ -361,6 +377,9 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
 			return err
 		}
+		// Check after the selections are saved, so only services still using
+		// the published default images are checked.
+		sb.CheckForNewImageVersions(check)
 	}
 
 	if hasSettings {
@@ -399,6 +418,8 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 
+	// From here the network is recreated (or started) with the new images.
+	committed = true
 	if resetRequired && status != sandbox.Missing {
 		if err := sb.Down(); err != nil {
 			return err

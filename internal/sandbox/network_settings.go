@@ -35,7 +35,10 @@ func (s *ComposeSandbox) loadNetworkSettings() error {
 	return nil
 }
 
-func networkTemplateWithSettings(content string, settings NetworkSettings) (string, error) {
+// networkTemplateWithSettings applies settings to a network template. saved are
+// the settings previously applied by this CLI, used to tell a future protocol
+// enabled through vFuture apart from one pinned by hand.
+func networkTemplateWithSettings(content string, settings, saved NetworkSettings) (string, error) {
 	if settings.DevMode != nil {
 		if !devModePattern.MatchString(content) {
 			return "", fmt.Errorf("network template is missing Genesis.DevMode")
@@ -65,7 +68,7 @@ func networkTemplateWithSettings(content string, settings NetworkSettings) (stri
 		genesis["ConsensusProtocol"] = "future"
 	} else {
 		// Only undo vFuture; a protocol pinned by hand is not ours to remove.
-		if !exists || protocol != "future" {
+		if !exists || protocol != "future" || saved.VFuture == nil || !*saved.VFuture {
 			return content, nil
 		}
 		delete(genesis, "ConsensusProtocol")
@@ -84,7 +87,7 @@ func (s *ComposeSandbox) NetworkSettingsChanged(settings NetworkSettings) (bool,
 	if err != nil {
 		return false, err
 	}
-	updated, err := networkTemplateWithSettings(string(content), settings)
+	updated, err := networkTemplateWithSettings(string(content), settings, s.Settings)
 	if err != nil || updated == string(content) {
 		return false, err
 	}
@@ -148,7 +151,7 @@ func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	if err != nil {
 		return err
 	}
-	updated, err := networkTemplateWithSettings(string(content), settings)
+	updated, err := networkTemplateWithSettings(string(content), settings, s.Settings)
 	if err != nil {
 		return err
 	}
@@ -160,10 +163,13 @@ func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.AlgodNetworkTemplateFilePath(), []byte(updated), 0o644); err != nil {
+	// Write both files atomically and restore the template if saving the
+	// settings fails, so the template and saved settings never disagree.
+	if err := writeFileAtomic(s.AlgodNetworkTemplateFilePath(), []byte(updated), 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.networkSettingsPath(), append(data, '\n'), 0o600); err != nil {
+	if err := writeFileAtomic(s.networkSettingsPath(), append(data, '\n'), 0o600); err != nil {
+		_ = writeFileAtomic(s.AlgodNetworkTemplateFilePath(), content, 0o644)
 		return err
 	}
 	s.Settings = effective

@@ -144,7 +144,7 @@ func (source *ServiceSource) image(service string) string {
 }
 
 func (spec sourceSpec) imageDefinitionFor(source *ServiceSource) string {
-	if source == nil {
+	if source == nil || source.Image == spec.image {
 		return "    image: " + spec.image
 	}
 	if source.Image != "" {
@@ -219,6 +219,8 @@ type ServiceChange struct {
 	// previousImage is the ID of the image the last build replaced under the
 	// same tag because it was built from a different commit or Dockerfile.
 	previousImage string
+	// useDefault clears the saved selection instead of saving one.
+	useDefault bool
 }
 
 // PrepareService resolves and validates a service selection and verifies that
@@ -263,6 +265,8 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 			source:        source,
 			oldDefinition: oldDefinition,
 			newDefinition: spec.imageDefinitionFor(&source),
+			// Selecting the published default image is the same as having no selection.
+			useDefault: source.Image == spec.image,
 		}, nil
 	}
 	return nil, fmt.Errorf("unknown source service %q", service)
@@ -349,7 +353,7 @@ func restoreImage(engineName, previous, rebuilt, tag string) error {
 
 // localImageID returns the ID of a local image, or "" if it does not exist.
 func localImageID(engineName, tag string) string {
-	result, err := proc.Run([]string{engineName, "image", "inspect", tag, "--format", "{{.Id}}"}, proc.Options{})
+	result, err := proc.Run([]string{engineName, "image", "inspect", tag, "--format", "{{.Id}}"}, proc.Options{StdoutOnly: true})
 	if err != nil || result.ExitCode != 0 {
 		return ""
 	}
@@ -359,7 +363,7 @@ func localImageID(engineName, tag string) string {
 // imageLabel returns a label of a local image, or "" if it is unavailable.
 func imageLabel(engineName, image, label string) string {
 	result, err := proc.Run([]string{engineName, "image", "inspect", image,
-		"--format", `{{index .Config.Labels "` + label + `"}}`}, proc.Options{})
+		"--format", `{{index .Config.Labels "` + label + `"}}`}, proc.Options{StdoutOnly: true})
 	if err != nil || result.ExitCode != 0 {
 		return ""
 	}
@@ -374,7 +378,7 @@ var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 // imageSourceCommit returns the git commit a local source image was built from,
 // or "" for images built before the commit was recorded.
 func imageSourceCommit(engineName, image string) string {
-	result, err := proc.Run([]string{engineName, "run", "--rm", "--entrypoint", "cat", image, sourceCommitPath}, proc.Options{})
+	result, err := proc.Run([]string{engineName, "run", "--rm", "--entrypoint", "cat", image, sourceCommitPath}, proc.Options{StdoutOnly: true})
 	if err != nil || result.ExitCode != 0 {
 		return ""
 	}
@@ -408,6 +412,9 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 	}
 	sources := make([][]byte, len(changes))
 	for i, change := range changes {
+		if change.useDefault {
+			continue
+		}
 		data, err := json.MarshalIndent(change.source, "", "  ")
 		if err != nil {
 			return err
@@ -436,6 +443,15 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return rollback(readErr)
 		}
+		if change.useDefault {
+			if readErr == nil {
+				if err := os.Remove(path); err != nil {
+					return rollback(err)
+				}
+				rollbacks = append(rollbacks, func() { _ = writeFileAtomic(path, previous, 0o600) })
+			}
+			continue
+		}
 		if err := writeFileAtomic(path, sources[i], 0o600); err != nil {
 			return rollback(err)
 		}
@@ -446,7 +462,11 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 		}
 	}
 	for _, change := range changes {
-		*change.spec.source = &change.source
+		if change.useDefault {
+			*change.spec.source = nil
+		} else {
+			*change.spec.source = &change.source
+		}
 	}
 	return nil
 }
@@ -472,8 +492,9 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// RebuildSources refreshes all saved source refs. A nonce invalidates the clone
-// layer so moving refs are fetched again, while base dependencies stay cached.
+// RebuildSources refreshes all saved source refs. The build nonce (see
+// buildNonce) invalidates the clone layer when a moving ref has advanced, while
+// base dependencies stay cached.
 func (s *ComposeSandbox) RebuildSources() error {
 	engineName := engine.Get()
 	for _, spec := range s.sourceSpecs() {
@@ -506,7 +527,7 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		}
 		source := *spec.source
 		result, err := proc.Run([]string{engineName, "image", "inspect", source.image(spec.name),
-			"--format", `{{index .Config.Labels "` + dockerfileLabel + `"}}`}, proc.Options{})
+			"--format", `{{index .Config.Labels "` + dockerfileLabel + `"}}`}, proc.Options{StdoutOnly: true})
 		if err != nil {
 			return err
 		}
@@ -519,7 +540,7 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		}
 		// Inspect also fails when the engine itself is unavailable; only build
 		// when the engine confirms the image doesn't exist.
-		if err := ensureImageMissing(engineName, source.image(spec.name), result.Output); err != nil {
+		if err := ensureImageMissing(engineName, source.image(spec.name), result.Output+result.Stderr); err != nil {
 			return err
 		}
 		if err := buildServiceSource(engineName, spec, source); err != nil {
@@ -532,7 +553,7 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 // ensureImageMissing returns nil if the engine reports no local image with this
 // tag, or an error explaining why the image couldn't be inspected.
 func ensureImageMissing(engineName, image, inspectOutput string) error {
-	result, err := proc.Run([]string{engineName, "image", "ls", "--quiet", image}, proc.Options{})
+	result, err := proc.Run([]string{engineName, "image", "ls", "--quiet", image}, proc.Options{StdoutOnly: true})
 	if err != nil {
 		return err
 	}
@@ -541,9 +562,40 @@ func ensureImageMissing(engineName, image, inspectOutput string) error {
 	}
 	output := strings.TrimSpace(inspectOutput)
 	if result.ExitCode != 0 {
-		output = strings.TrimSpace(result.Output)
+		output = strings.TrimSpace(result.Output + result.Stderr)
 	}
 	return clierr.New("Unable to inspect the local %s image; is %s running?\n%s", image, engineName, output)
+}
+
+// buildNonce keys the clone layer (and so every later layer) of a source build.
+// It is derived from the commit the ref currently resolves to, so rebuilding an
+// unchanged ref reuses the build cache while a moved ref fetches and rebuilds.
+// If the ref can't be resolved locally (no git, private repo, ...), a unique
+// nonce forces a fresh fetch instead.
+func buildNonce(source *ServiceSource) string {
+	if commitPattern.MatchString(source.Ref) {
+		return source.Ref
+	}
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if os.Getenv("GIT_SSH_COMMAND") == "" {
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	result, err := proc.Run([]string{"git", "ls-remote", "--", source.Repo, source.Ref}, proc.Options{
+		Env: env, StdoutOnly: true,
+	})
+	if err == nil && result.ExitCode == 0 {
+		var resolved []string
+		for _, line := range splitLines(result.Output) {
+			if fields := strings.Fields(line); len(fields) == 2 && commitPattern.MatchString(fields[0]) {
+				resolved = append(resolved, fields[0]+" "+fields[1])
+			}
+		}
+		if len(resolved) > 0 {
+			hash := sha256.Sum256([]byte(strings.Join(resolved, "\n")))
+			return fmt.Sprintf("%x", hash[:16])
+		}
+	}
+	return fmt.Sprintf("%d", time.Now().UnixNano())
 }
 
 func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSource) error {
@@ -564,7 +616,7 @@ func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSourc
 		"--label", dockerfileLabel + "=" + spec.dockerfileHash(),
 		"--build-arg", prefix + "_REPO=" + source.Repo,
 		"--build-arg", prefix + "_REF=" + source.Ref,
-		"--build-arg", fmt.Sprintf("BUILD_NONCE=%d", time.Now().UnixNano()), dir}, proc.Options{
+		"--build-arg", "BUILD_NONCE=" + buildNonce(source), dir}, proc.Options{
 		StdoutLogLevel: log.Info, BadReturnCodeErrorMessage: "Failed to build " + spec.name + " from source",
 	})
 	return err

@@ -85,3 +85,21 @@ func TestDockerComposeYAMLName(t *testing.T) {
 		t.Error("compose yaml contains unreplaced placeholders")
 	}
 }
+
+func TestSetNetworkSettingsRestoresTemplateOnFailure(t *testing.T) {
+	env := testsupport.Setup(t)
+	env.WriteLatestCompose("sandbox")
+	sb := newSandbox(t)
+	before := env.ReadFile(sb.AlgodNetworkTemplateFilePath())
+	// A non-empty directory in place of the settings file makes saving it fail.
+	settingsPath := filepath.Join(sb.Directory, "localnet-settings.json")
+	env.WriteFile(filepath.Join(settingsPath, "blocker"), "")
+
+	vFuture := true
+	if err := sb.SetNetworkSettings(sandbox.NetworkSettings{VFuture: &vFuture}); err == nil {
+		t.Fatal("expected saving the settings to fail")
+	}
+	if after := env.ReadFile(sb.AlgodNetworkTemplateFilePath()); after != before {
+		t.Error("network template changed although the settings were not saved")
+	}
+}
