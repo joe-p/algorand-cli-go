@@ -304,6 +304,7 @@ func TestLocalnetConfigEngineSwitchRebuildsSources(t *testing.T) {
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
 	env.MockRunningLocalnet("sandbox_source")
 	env.Proc.BadExit("podman image inspect")
+	env.Proc.Set("podman image ls", nil, 0)
 	env.Proc.Set("podman build", nil, 0, func() { env.Proc.Set("podman image inspect", nil, 0) })
 	env.Proc.Calls = nil
 	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 0)
@@ -326,6 +327,7 @@ func TestLocalnetConfigEngineSwitchBuildFailureLeavesLocalnetRunning(t *testing.
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
 	env.MockRunningLocalnet("sandbox_source")
 	env.Proc.BadExit("podman image inspect")
+	env.Proc.Set("podman image ls", nil, 0)
 	env.Proc.BadExit("podman build")
 	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 1)
 	assertRan(t, env, "docker compose down", false)
@@ -344,6 +346,7 @@ func TestLocalnetStartRebuildsMissingSourceImage(t *testing.T) {
 	env.Proc.Set("podman compose version --format json", []string{`{"version": "1.0.6"}`}, 0)
 	env.Proc.Set("podman compose ls", []string{"[]"}, 0)
 	env.Proc.BadExit("podman image inspect")
+	env.Proc.Set("podman image ls", nil, 0)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source"), 0)
 	builds := sourceBuilds(env)
 	if len(builds) != 2 || builds[1].Command[0] != "podman" {
@@ -483,4 +486,21 @@ func TestLocalnetOutdatedDefaultComposeSuggestsReset(t *testing.T) {
 	result := env.Invoke("", "localnet", "start", "--config", localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`))
 	assertExitCode(t, result, 1)
 	assertContains(t, result.Output, "run `algorand localnet reset` to regenerate")
+}
+
+func TestLocalnetUnavailableEngineDoesNotBuildSource(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
+	env.Proc.BadExit("docker image inspect")
+	env.Proc.Set("docker image ls", []string{"Cannot connect to the Docker daemon"}, 1)
+	env.Proc.Calls = nil
+	result := env.Invoke("", "localnet", "start", "--name", "source")
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "is docker running?")
+	if builds := sourceBuilds(env); len(builds) != 0 {
+		t.Errorf("built with an unavailable engine: %v", builds)
+	}
 }

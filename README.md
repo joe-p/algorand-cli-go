@@ -74,7 +74,7 @@ protocol without building an image:
 Omitted toggles retain existing settings. Toggles are saved in `localnet-settings.json` alongside the LocalNet
 configuration and survive subsequent starts and resets, including configuration regeneration. Explicit `--dev` or
 `--no-dev` overrides JSON/saved `devMode`. Changing an existing network's toggles prompts before recreating it and
-**clearing all chain state**; `--force` skips this confirmation. A new network needs no confirmation.
+**clearing all chain state**; `--force` skips this confirmation. A new network needs no confirmation. `--force` also skips the prompt to stop a different running LocalNet.
 
 Unknown fields, invalid booleans (including `null`), `null` source objects or values, and invalid JSON are rejected
 before changing LocalNet. Relative configuration paths resolve from the current working directory; `--config-dir`

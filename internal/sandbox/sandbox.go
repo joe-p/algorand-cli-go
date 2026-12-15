@@ -268,10 +268,7 @@ func FromEnvironment() (*ComposeSandbox, error) {
 	configFile, _, _ := strings.Cut(configFiles, ",")
 	configDir := filepath.Dir(configFile)
 	fullName := filepath.Base(configDir)
-	name := fullName
-	if strings.HasPrefix(fullName, BaseName+"_") {
-		name = strings.ReplaceAll(fullName, BaseName+"_", "")
-	}
+	name := strings.TrimPrefix(fullName, BaseName+"_")
 	s, err := newComposeSandbox(name, filepath.Dir(configDir), false)
 	if err != nil {
 		return nil, err
@@ -467,10 +464,8 @@ func (s *ComposeSandbox) Pull() error {
 	logger.Info("Fetching any container updates from DockerHub...")
 	services := ""
 	if s.HasSourceBuilds() {
-		if err := s.RebuildSources(); err != nil {
-			return err
-		}
-		// Locally built images can't be pulled; pull every other service,
+		// Source images are rebuilt separately (RebuildSources), before
+		// LocalNet is stopped. Locally built images can't be pulled; pull every other service,
 		// including any added to the compose file by hand.
 		result, err := s.runComposeCommand("config --services", log.Debug, "Failed to list LocalNet services")
 		if err != nil {
@@ -492,8 +487,17 @@ func (s *ComposeSandbox) Pull() error {
 	if _, err := s.runComposeCommand("pull --ignore-pull-failures --quiet"+services, log.Info, ""); err != nil {
 		return err
 	}
+	// Only the default images that were pulled are now known to be current.
+	state, _ := getImageVersionCache()
+	now := time.Now()
+	if s.IndexerSource == nil {
+		state.IndexerOutdated, state.IndexerCheckedAt = false, now
+	}
+	if s.Source == nil {
+		state.AlgodOutdated, state.AlgodCheckedAt = false, now
+	}
 	logger.Debug("Image version cache reset")
-	updateImageVersionCache(imageVersionCache{})
+	updateImageVersionCache(state)
 	return nil
 }
 
@@ -603,20 +607,32 @@ func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
 		return
 	}
 	state, cached := getImageVersionCache()
-	if force || shouldCheckImageVersions() {
-		// Check Docker registry for new versions, keeping cached results for skipped images.
-		if checkIndexer {
-			state.IndexerOutdated = !IsImageUpToDate(IndexerImage)
+	now := time.Now()
+	// Each image has its own check time, because the cache is shared by every
+	// LocalNet and some of them skip one image.
+	dueIndexer := checkIndexer && (force || imageCheckDue(state.IndexerCheckedAt, now))
+	dueAlgod := checkAlgod && (force || imageCheckDue(state.AlgodCheckedAt, now))
+	if !force && cached {
+		if dueIndexer || dueAlgod {
+			logger.Debug("Image version cache expired, will check for updates")
+		} else {
+			lastChecked := state.IndexerCheckedAt
+			if !checkIndexer || (checkAlgod && state.AlgodCheckedAt.Before(lastChecked)) {
+				lastChecked = state.AlgodCheckedAt
+			}
+			logger.Debug(fmt.Sprintf("Skipping image version check, last checked %.1fh ago", now.Sub(lastChecked).Hours()))
 		}
-		if checkAlgod {
-			state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
-		}
-		// The cache is shared by every LocalNet, so only refresh it after a
-		// complete check; otherwise other LocalNets would trust a stale result
-		// for the skipped image until the cache expires again.
-		if checkAlgod && checkIndexer {
-			updateImageVersionCache(state)
-		}
+	}
+	if dueIndexer {
+		state.IndexerOutdated = !IsImageUpToDate(IndexerImage)
+		state.IndexerCheckedAt = now
+	}
+	if dueAlgod {
+		state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
+		state.AlgodCheckedAt = now
+	}
+	if dueIndexer || dueAlgod {
+		updateImageVersionCache(state)
 	} else if !cached {
 		return
 	}
@@ -631,22 +647,48 @@ func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
 type imageVersionCache struct {
 	IndexerOutdated bool
 	AlgodOutdated   bool
+	// When each image was last checked; zero means never.
+	IndexerCheckedAt time.Time
+	AlgodCheckedAt   time.Time
 }
 
 func imageVersionCachePath() string {
 	return filepath.Join(conf.AppStateDir(), "last-localnet-version-check")
 }
 
+// getImageVersionCache reads the cache. The file's modification time is the
+// last check of both images unless a per-image check time overrides it (written
+// after a check that skipped an image).
 func getImageVersionCache() (imageVersionCache, bool) {
-	content, err := os.ReadFile(imageVersionCachePath())
+	path := imageVersionCachePath()
+	content, err := os.ReadFile(path)
 	if err != nil {
+		logger.Debug(path + " inaccessible, will check for image updates")
 		return imageVersionCache{}, false
 	}
 	var data map[string]any
 	if err := json.Unmarshal(content, &data); err != nil {
 		return imageVersionCache{}, false
 	}
-	return imageVersionCache{IndexerOutdated: truthy(data["indexer_outdated"]), AlgodOutdated: truthy(data["algod_outdated"])}, true
+	var modTime time.Time
+	if info, err := os.Stat(path); err == nil {
+		modTime = info.ModTime()
+	}
+	checkedAt := func(key string) time.Time {
+		if seconds, ok := data[key].(float64); ok {
+			if seconds <= 0 {
+				return time.Time{}
+			}
+			return time.Unix(int64(seconds), 0)
+		}
+		return modTime
+	}
+	return imageVersionCache{
+		IndexerOutdated:  truthy(data["indexer_outdated"]),
+		AlgodOutdated:    truthy(data["algod_outdated"]),
+		IndexerCheckedAt: checkedAt("indexer_checked_at"),
+		AlgodCheckedAt:   checkedAt("algod_checked_at"),
+	}, true
 }
 
 // truthy mirrors Python's truthiness for decoded JSON values.
@@ -668,25 +710,33 @@ func truthy(value any) bool {
 	return true
 }
 
-func shouldCheckImageVersions() bool {
-	cachePath := imageVersionCachePath()
-	info, err := os.Stat(cachePath)
-	if err != nil {
-		logger.Debug(cachePath + " inaccessible, will check for image updates")
-		return true
-	}
-	elapsed := time.Since(info.ModTime())
-	if elapsed > ImageVersionCheckInterval {
-		logger.Debug("Image version cache expired, will check for updates")
-		return true
-	}
-	logger.Debug(fmt.Sprintf("Skipping image version check, last checked %.1fh ago", elapsed.Hours()))
-	return false
+func imageCheckDue(checkedAt, now time.Time) bool {
+	return checkedAt.IsZero() || now.Sub(checkedAt) > ImageVersionCheckInterval
 }
 
+// updateImageVersionCache writes the cache, setting its modification time to
+// now. An image last checked at another time keeps that time in the file, so
+// a check that skipped it doesn't make its old result look fresh.
 func updateImageVersionCache(state imageVersionCache) {
 	// formatted like Python's json.dumps
-	content := fmt.Sprintf(`{"indexer_outdated": %t, "algod_outdated": %t}`, state.IndexerOutdated, state.AlgodOutdated)
+	content := fmt.Sprintf(`{"indexer_outdated": %t, "algod_outdated": %t`, state.IndexerOutdated, state.AlgodOutdated)
+	newest := state.IndexerCheckedAt
+	if state.AlgodCheckedAt.After(newest) {
+		newest = state.AlgodCheckedAt
+	}
+	for _, image := range []struct {
+		key       string
+		checkedAt time.Time
+	}{{"indexer_checked_at", state.IndexerCheckedAt}, {"algod_checked_at", state.AlgodCheckedAt}} {
+		if !image.checkedAt.Equal(newest) {
+			seconds := int64(0)
+			if !image.checkedAt.IsZero() {
+				seconds = image.checkedAt.Unix()
+			}
+			content += fmt.Sprintf(`, "%s": %d`, image.key, seconds)
+		}
+	}
+	content += "}"
 	if err := os.WriteFile(imageVersionCachePath(), []byte(content), 0o644); err != nil {
 		logger.Debug("Failed to update image version cache: " + err.Error())
 	}

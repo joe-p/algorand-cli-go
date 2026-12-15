@@ -689,3 +689,31 @@ func TestLocalnetConsole(t *testing.T) {
 		t.Errorf("console call = %s", got)
 	}
 }
+
+func TestLocalnetStartRecognisesRunningNameContainingSandbox(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "my_sandbox_1"), 0)
+	env.MockRunningLocalnet("sandbox_my_sandbox_1")
+	env.Proc.Calls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "my_sandbox_1"), 0)
+	if len(env.ConfirmCalls) != 0 {
+		t.Errorf("running LocalNet was treated as a different one: %v", env.ConfirmCalls)
+	}
+	assertRan(t, env, "docker compose stop", false)
+}
+
+func TestLocalnetStartForceStopsOtherLocalnetWithoutPrompt(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo"), 0)
+	env.MockRunningLocalnet("sandbox_foo")
+	env.Proc.Calls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "bar", "--force"), 0)
+	if len(env.ConfirmCalls) != 0 {
+		t.Errorf("--force prompted: %v", env.ConfirmCalls)
+	}
+	assertRan(t, env, "docker compose stop", true)
+}

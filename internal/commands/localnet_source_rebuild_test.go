@@ -1,12 +1,12 @@
 package commands_test
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
 	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
@@ -95,17 +95,60 @@ func TestLocalnetSourceRebuildNewCommitDeclinedKeepsPreviousImage(t *testing.T) 
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
 }
 
-func TestLocalnetPartialImageCheckDoesNotRefreshSharedCache(t *testing.T) {
+func TestLocalnetPartialImageCheckIsCachedPerImage(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	env.MockLocalnetUpToDate()
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--check"), 0)
-	cachePath := filepath.Join(env.AppStateDir(), "last-localnet-version-check")
-	if _, err := os.Stat(cachePath); err == nil {
-		t.Errorf("a check that skipped algod wrote the shared cache: %s", env.ReadFile(cachePath))
+	inspected := func(image string) bool {
+		return slices.ContainsFunc(env.Proc.Commands(), func(c string) bool {
+			return strings.HasPrefix(c, "docker image inspect "+image+" --format {{range")
+		})
+	}
+	if !inspected(sandbox.IndexerImage) || inspected(sandbox.AlgorandImage) {
+		t.Fatalf("partial check inspected the wrong images: %v", env.Proc.Commands())
+	}
+	// A later start of the same LocalNet reuses the indexer result.
+	env.Proc.Calls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo"), 0)
+	if inspected(sandbox.IndexerImage) {
+		t.Error("partial check was repeated despite a fresh cache")
+	}
+	// A LocalNet using the default algod image still checks it, since the
+	// cached algod result predates the partial check.
+	env.Proc.Calls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "bar"), 0)
+	if !inspected(sandbox.AlgorandImage) || inspected(sandbox.IndexerImage) {
+		t.Errorf("expected only algod to be checked: %v", env.Proc.Commands())
+	}
+	// The indexer keeps its earlier check time.
+	got := env.ReadFile(filepath.Join(env.AppStateDir(), "last-localnet-version-check"))
+	assertContains(t, got, `"indexer_checked_at": `)
+	assertNotContains(t, got, "algod_checked_at")
+}
+
+func TestLocalnetResetUpdateBuildFailureLeavesLocalnetRunning(t *testing.T) {
+	for _, name := range []string{"", "foo"} {
+		t.Run("name="+name, func(t *testing.T) {
+			env := setupLocalnet(t)
+			env.MockNoRunningLocalnet()
+			env.MockHealthSuccess()
+			path := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
+			args := []string{"localnet", "start", "--config", path}
+			fullName := "sandbox"
+			if name != "" {
+				args = append(args, "--name", name)
+				fullName = "sandbox_" + name
+			}
+			assertExitCode(t, env.Invoke("", args...), 0)
+			env.MockRunningLocalnet(fullName)
+			env.Proc.BadExit("docker build")
+			env.Proc.Calls = nil
+			assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 1)
+			assertRan(t, env, "docker compose down", false)
+		})
 	}
 }
 

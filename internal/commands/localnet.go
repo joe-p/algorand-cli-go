@@ -310,9 +310,12 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	}
 	if active != nil && sandbox.FullName(name) != active.Name {
 		localnetLogger.Debug("LocalNet is already running.")
-		stop, err := prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
-		if err != nil {
-			return err
+		stop := force
+		if !force {
+			stop, err = prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
+			if err != nil {
+				return err
+			}
 		}
 		if !stop {
 			return clierr.New("LocalNet is already running. Please stop it first")
@@ -377,8 +380,11 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			if err := sb.SetAlgodDevMode(devMode); err != nil {
 				return err
 			}
-			localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(devMode)))
-			if !resetRequired {
+			// A new network starts with the flag already set; there is nothing to restart.
+			if status != sandbox.Missing {
+				localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(devMode)))
+			}
+			if !resetRequired && status != sandbox.Missing {
 				restart := force
 				if !force {
 					restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
@@ -442,6 +448,12 @@ func runReset(update bool, configPath string, check bool) error {
 			return err
 		}
 	case sb.Name == sandbox.BaseName:
+		if update {
+			// Build before stopping LocalNet so a failed build leaves it running.
+			if err := sb.RebuildSources(); err != nil {
+				return err
+			}
+		}
 		if err := sb.Down(); err != nil {
 			return err
 		}
@@ -467,6 +479,9 @@ func runReset(update bool, configPath string, check bool) error {
 		}
 		if !confirmed {
 			return clierr.New("LocalNet configuration has not been reset")
+		}
+		if err := sb.RebuildSources(); err != nil {
+			return err
 		}
 		if err := sb.Down(); err != nil {
 			return err
@@ -625,8 +640,8 @@ func localnetCommand() *cli.Command {
 						Key:  "force",
 						Opts: []string{"--force"},
 						Kind: cli.Flag,
-						Help: "Skip confirmation prompts for restarting/recreating LocalNet to apply " +
-							"devMode/vFuture changes. Recreating an existing network clears all chain state.",
+						Help: "Skip confirmation prompts, including stopping another running LocalNet and " +
+							"restarting/recreating LocalNet to apply changes. Recreating an existing network clears all chain state.",
 					},
 					checkOption(),
 				},

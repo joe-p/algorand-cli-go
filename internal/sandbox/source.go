@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
 	"github.com/joe-p/algorand-cli-go/internal/engine"
 	"github.com/joe-p/algorand-cli-go/internal/log"
 	"github.com/joe-p/algorand-cli-go/internal/proc"
@@ -506,18 +507,43 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		source := *spec.source
 		result, err := proc.Run([]string{engineName, "image", "inspect", source.image(spec.name),
 			"--format", `{{index .Config.Labels "` + dockerfileLabel + `"}}`}, proc.Options{})
-		if err == nil && result.ExitCode == 0 {
+		if err != nil {
+			return err
+		}
+		if result.ExitCode == 0 {
 			if strings.TrimSpace(result.Output) != spec.dockerfileHash() {
 				logger.Warning(fmt.Sprintf("The local %s image was built by a different version of this CLI; "+
 					"run `algorand localnet reset --update` to rebuild it", spec.name))
 			}
 			continue
 		}
+		// Inspect also fails when the engine itself is unavailable; only build
+		// when the engine confirms the image doesn't exist.
+		if err := ensureImageMissing(engineName, source.image(spec.name), result.Output); err != nil {
+			return err
+		}
 		if err := buildServiceSource(engineName, spec, source); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ensureImageMissing returns nil if the engine reports no local image with this
+// tag, or an error explaining why the image couldn't be inspected.
+func ensureImageMissing(engineName, image, inspectOutput string) error {
+	result, err := proc.Run([]string{engineName, "image", "ls", "--quiet", image}, proc.Options{})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode == 0 && strings.TrimSpace(result.Output) == "" {
+		return nil
+	}
+	output := strings.TrimSpace(inspectOutput)
+	if result.ExitCode != 0 {
+		output = strings.TrimSpace(result.Output)
+	}
+	return clierr.New("Unable to inspect the local %s image; is %s running?\n%s", image, engineName, output)
 }
 
 func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSource) error {

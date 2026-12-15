@@ -64,7 +64,8 @@ func networkTemplateWithSettings(content string, settings NetworkSettings) (stri
 		}
 		genesis["ConsensusProtocol"] = "future"
 	} else {
-		if !exists {
+		// Only undo vFuture; a protocol pinned by hand is not ours to remove.
+		if !exists || protocol != "future" {
 			return content, nil
 		}
 		delete(genesis, "ConsensusProtocol")
@@ -109,28 +110,39 @@ func decodeNetworkTemplate(content string) (any, error) {
 	return parsed, nil
 }
 
-func networkSettingsFromTemplate(content string) (NetworkSettings, error) {
+// effectiveNetworkSettings returns the toggles to save after applying settings,
+// so regenerated templates keep them. DevMode is always explicit in the template.
+// An unset vFuture is only saved when the template already uses the future
+// protocol: saving false would undo a protocol later pinned by hand.
+func effectiveNetworkSettings(content string, settings NetworkSettings) (NetworkSettings, error) {
 	match := devModePattern.FindStringSubmatch(content)
 	if match == nil {
 		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis.DevMode")
 	}
 	devMode := match[1] == "true"
-	var template map[string]any
-	decoder := json.NewDecoder(strings.NewReader(strings.ReplaceAll(content, "NUM_ROUNDS", `"NUM_ROUNDS"`)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&template); err != nil {
+	effective := NetworkSettings{DevMode: &devMode, VFuture: settings.VFuture}
+	if effective.VFuture != nil {
+		return effective, nil
+	}
+	template, err := decodeNetworkTemplate(content)
+	if err != nil {
 		return NetworkSettings{}, err
 	}
-	genesis, ok := template["Genesis"].(map[string]any)
+	root, _ := template.(map[string]any)
+	genesis, ok := root["Genesis"].(map[string]any)
 	if !ok {
 		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis")
 	}
-	vFuture := genesis["ConsensusProtocol"] == "future"
-	return NetworkSettings{DevMode: &devMode, VFuture: &vFuture}, nil
+	if genesis["ConsensusProtocol"] == "future" {
+		vFuture := true
+		effective.VFuture = &vFuture
+	}
+	return effective, nil
 }
 
-// SetNetworkSettings updates the network template and saves the effective toggles
-// so starts and regenerated configurations retain omitted settings too.
+// SetNetworkSettings updates the network template and saves the effective
+// toggles (see effectiveNetworkSettings) so starts and regenerated
+// configurations retain omitted settings too.
 func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
 	if err != nil {
@@ -140,7 +152,7 @@ func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	if err != nil {
 		return err
 	}
-	effective, err := networkSettingsFromTemplate(updated)
+	effective, err := effectiveNetworkSettings(updated, settings)
 	if err != nil {
 		return err
 	}

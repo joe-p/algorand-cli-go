@@ -231,3 +231,33 @@ func TestLocalnetOmittedNetworkSettingSurvivesRegeneration(t *testing.T) {
 	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
 	assertNetworkSettings(t, env, "sandbox_foo", false, true)
 }
+
+func TestLocalnetUnsetVFutureKeepsPinnedProtocol(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	path := localnetConfigFile(env, `{"devMode":true}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	assertNotContains(t, env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_foo", "localnet-settings.json")), "vFuture")
+	templatePath := filepath.Join(env.SandboxDir("sandbox_foo"), "algod_network_template.json")
+	const pinned = `"ConsensusProtocol": "https://example.com/protocol"`
+	env.WriteFile(templatePath, strings.Replace(env.ReadFile(templatePath), `"DevMode": true`, `"DevMode": true, `+pinned, 1))
+	env.Proc.Calls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo"), 0)
+	if len(env.ConfirmCalls) != 0 {
+		t.Errorf("unchanged settings prompted: %v", env.ConfirmCalls)
+	}
+	assertContains(t, env.ReadFile(templatePath), pinned)
+	assertRan(t, env, "docker compose down", false)
+}
+
+func TestLocalnetNoDevOnNewNetworkDoesNotPrompt(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--no-dev"), 0)
+	if len(env.ConfirmCalls) != 0 {
+		t.Errorf("new network prompted: %v", env.ConfirmCalls)
+	}
+	assertNetworkSettings(t, env, "sandbox_foo", false, false)
+}
