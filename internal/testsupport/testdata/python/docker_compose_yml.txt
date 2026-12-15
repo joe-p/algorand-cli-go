@@ -1,8 +1,8 @@
-name: "algokit_sandbox"
+name: "algorand_sandbox"
 
 services:
   algod:
-    container_name: "algokit_sandbox_algod"
+    container_name: "algorand_sandbox_algod"
     image: algorand/algod:latest
     ports:
       - 4001:8080
@@ -25,7 +25,7 @@ services:
       - ./goal_mount:/root/goal_mount
 
   conduit:
-    container_name: "algokit_sandbox_conduit"
+    container_name: "algorand_sandbox_conduit"
     image: algorandfoundation/conduit-localnet:latest
     restart: unless-stopped
     volumes:
@@ -37,7 +37,7 @@ services:
       - algod
 
   indexer-db:
-    container_name: "algokit_sandbox_postgres"
+    container_name: "algorand_sandbox_postgres"
     image: postgres:16-alpine
     ports:
       - 5443:5432
@@ -48,7 +48,7 @@ services:
       POSTGRES_DB: indexerdb
 
   indexer:
-    container_name: "algokit_sandbox_indexer"
+    container_name: "algorand_sandbox_indexer"
     image: algorand/indexer:latest
     ports:
       - 8980:8980

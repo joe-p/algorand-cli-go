@@ -3,10 +3,10 @@ DEBUG: docker: {"version": "v2.5.0"}
 DEBUG: Running 'docker version' in '{current_working_directory}'
 DEBUG: docker: STDOUT
 DEBUG: docker: STDERR
-DEBUG: Running 'docker compose ls --format json --filter name=algokit_sandbox*' in '{current_working_directory}'
-DEBUG: docker: [{"Name": "algokit_sandbox", "Status": "running", "ConfigFiles": "{app_config}/sandbox/docker-compose.yml"}]
-Stopping AlgoKit LocalNet now...
+DEBUG: Running 'docker compose ls --format json --filter name=algorand_sandbox*' in '{current_working_directory}'
+DEBUG: docker: [{"Name": "algorand_sandbox", "Status": "running", "ConfigFiles": "{app_config}/sandbox/docker-compose.yml"}]
+Stopping Algorand LocalNet now...
 DEBUG: Running 'docker compose stop' in '{app_config}/sandbox'
 docker: STDOUT
 docker: STDERR
-LocalNet Stopped; execute `algokit localnet start` to start it again.
+LocalNet Stopped; execute `algorand localnet start` to start it again.

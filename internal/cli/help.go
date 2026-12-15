@@ -67,7 +67,7 @@ func chunks(text string) []string {
 				continue
 			}
 		}
-		// split hyphenated words after the hyphen, e.g. "algokit-quick-start" -> "algokit-", "quick-", "start"
+		// split hyphenated words after the hyphen, e.g. "algorand-quick-start" -> "algorand-", "quick-", "start"
 		if runes[i] == '-' && i > start &&
 			((isLetter(i-1) && isLetter(i-2)) || (isLetter(i-1) && i-2 >= 0 && runes[i-2] == '-' && isLetter(i-3))) &&
 			isLetter(i+1) && (isLetter(i+2) || (i+2 < len(runes) && runes[i+2] == '-' && isLetter(i+3))) {

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/joe-p/algokit-cli-go/internal/httpx"
-	"github.com/joe-p/algokit-cli-go/internal/log"
-	"github.com/joe-p/algokit-cli-go/internal/pyrepr"
+	"github.com/joe-p/algorand-cli-go/internal/httpx"
+	"github.com/joe-p/algorand-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/pyrepr"
 )
 
 // StatusEntry is a key/value line in the `localnet status` output.

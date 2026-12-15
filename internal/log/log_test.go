@@ -16,7 +16,7 @@ func setup(t *testing.T) (*bytes.Buffer, string) {
 	var buf bytes.Buffer
 	t.Cleanup(SetOutput(&buf, &buf, false))
 	t.Cleanup(Reset)
-	return &buf, filepath.Join(stateDir, "algokit", "cli.log")
+	return &buf, filepath.Join(stateDir, "algorand", "cli.log")
 }
 
 func TestConsoleLevelsAndStyling(t *testing.T) {
@@ -49,15 +49,15 @@ func TestAutoColorStripsWhenNotATerminal(t *testing.T) {
 
 func TestLogFile(t *testing.T) {
 	_, logFile := setup(t)
-	New("algokit.test").Info("to " + Bold("file"))
-	New("algokit.test").Debug("console only", ExcludeFromLogFile)
+	New("algorand.test").Info("to " + Bold("file"))
+	New("algorand.test").Debug("console only", ExcludeFromLogFile)
 
 	content, err := os.ReadFile(logFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	line := strings.TrimSpace(string(content))
-	if !strings.HasSuffix(line, " algokit.test INFO to file") || strings.Count(string(content), "\n") != 1 {
+	if !strings.HasSuffix(line, " algorand.test INFO to file") || strings.Count(string(content), "\n") != 1 {
 		t.Errorf("log file = %q", content)
 	}
 }

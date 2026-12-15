@@ -1,4 +1,4 @@
-// Package commands implements the algokit CLI's commands, equivalent to algokit.cli.
+// Package commands implements the algorand CLI's commands, equivalent to the Python CLI's command layer.
 package commands
 
 import (
@@ -6,12 +6,13 @@ import (
 	"os"
 	"runtime/debug"
 
-	"github.com/joe-p/algokit-cli-go/internal/cli"
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/cli"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
-// Version is the CLI version, set at build time with -ldflags "-X github.com/joe-p/algokit-cli-go/internal/commands.Version=...".
+// Version is the CLI version, set at build time with -ldflags "-X github.com/joe-p/algorand-cli-go/internal/commands.Version=...".
 var Version = ""
 
 func version() string {
@@ -24,13 +25,13 @@ func version() string {
 	return "dev"
 }
 
-// Root returns the root `algokit` command.
+// Root returns the root `algorand` command.
 func Root() *cli.Command {
 	return &cli.Command{
-		Name: "algokit",
-		Help: "AlgoKit is your one-stop shop to develop applications on the Algorand blockchain.\n\n" +
+		Name: "algorand",
+		Help: "Algorand CLI is your one-stop shop to develop applications on the Algorand blockchain.\n\n" +
 			"If you are getting started, please see the quick start tutorial: " +
-			"https://dev.algorand.co/getting-started/algokit-quick-start/.",
+			"https://dev.algorand.co/getting-started/algorand-quick-start/.",
 		Options: []*cli.Option{
 			{
 				Key:  "version",
@@ -38,7 +39,7 @@ func Root() *cli.Command {
 				Kind: cli.Flag,
 				Help: "Show the version and exit.",
 				Eager: func(ctx *cli.Context) error {
-					log.Echo("algokit, version " + version())
+					log.Echo("algorand, version " + version())
 					return &clierr.Exit{Code: 0}
 				},
 			},
@@ -81,6 +82,9 @@ func Root() *cli.Command {
 // Main runs the CLI with the given arguments (excluding the program name), returning the process exit code.
 func Main(args []string) int {
 	log.Reset()
+	if err := conf.ValidateEnv(); err != nil {
+		return handleError(clierr.New("%v", err))
+	}
 	return handleError(cli.Execute(Root(), args))
 }
 

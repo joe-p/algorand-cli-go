@@ -19,9 +19,9 @@ func New(format string, args ...any) *Error {
 // (equivalent to click.UsageError).
 type UsageError struct {
 	Message string
-	// Usage is the usage line of the command the error relates to, e.g. `algokit localnet start [OPTIONS]`.
+	// Usage is the usage line of the command the error relates to, e.g. `algorand localnet start [OPTIONS]`.
 	Usage string
-	// HelpHint is the command to run for help, e.g. `algokit localnet start -h`.
+	// HelpHint is the command to run for help, e.g. `algorand localnet start -h`.
 	HelpHint string
 }
 

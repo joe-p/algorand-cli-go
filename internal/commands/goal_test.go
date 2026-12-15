@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
-const goalPrefix = "docker exec --interactive --workdir /root algokit_sandbox_algod goal"
+const goalPrefix = "docker exec --interactive --workdir /root algorand_sandbox_algod goal"
 
 func setupGoal(t *testing.T) (*testsupport.Env, string) {
 	env := testsupport.Setup(t)
@@ -88,7 +88,7 @@ func TestGoalHelp(t *testing.T) {
 	env, cwd := setupGoal(t)
 	result := env.Invoke(cwd, "goal", "clerk", "--help")
 	assertExitCode(t, result, 0)
-	assertContains(t, result.Output, "Usage: algokit goal [OPTIONS] [GOAL_ARGS]...")
+	assertContains(t, result.Output, "Usage: algorand goal [OPTIONS] [GOAL_ARGS]...")
 	if len(env.Proc.Calls) != 0 {
 		t.Errorf("unexpected commands: %v", env.Proc.Commands())
 	}
@@ -113,7 +113,7 @@ func TestGoalStartsLocalnet(t *testing.T) {
 	result := env.Invoke(cwd, "goal", "node", "status")
 
 	assertExitCode(t, result, 0)
-	assertContains(t, result.Output, "LocalNet isn't running\nStarting AlgoKit LocalNet now...")
+	assertContains(t, result.Output, "LocalNet isn't running\nStarting Algorand LocalNet now...")
 }
 
 func TestGoalInteractive(t *testing.T) {
@@ -123,7 +123,7 @@ func TestGoalInteractive(t *testing.T) {
 	assertExitCode(t, env.Invoke(cwd, "goal", "--interactive", "account", "new"), 0)
 
 	call := goalCalls(env)[0]
-	want := "docker exec --tty --interactive --workdir /root algokit_sandbox_algod goal account new"
+	want := "docker exec --tty --interactive --workdir /root algorand_sandbox_algod goal account new"
 	if !call.Interactive || call.String() != want {
 		t.Errorf("unexpected goal call: %+v", call)
 	}
@@ -209,7 +209,7 @@ func TestGoalNamedLocalnet(t *testing.T) {
 
 	assertExitCode(t, result, 0)
 	assertContains(t, result.Output, "A named LocalNet is running, goal command will be executed against the named LocalNet")
-	if !slices.Contains(goalCalls(env)[0].Command, "algokit_sandbox_test_algod") {
+	if !slices.Contains(goalCalls(env)[0].Command, "algorand_sandbox_test_algod") {
 		t.Errorf("unexpected goal call: %v", goalCalls(env)[0])
 	}
 }

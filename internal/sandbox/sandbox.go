@@ -1,4 +1,5 @@
-// Package sandbox manages the AlgoKit LocalNet docker compose project, equivalent to algokit.core.sandbox.
+// Package sandbox manages the Algorand LocalNet docker compose project, equivalent to the Python CLI's sandbox
+// module.
 package sandbox
 
 import (
@@ -14,14 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/joe-p/algokit-cli-go/internal/conf"
-	"github.com/joe-p/algokit-cli-go/internal/engine"
-	"github.com/joe-p/algokit-cli-go/internal/httpx"
-	"github.com/joe-p/algokit-cli-go/internal/log"
-	"github.com/joe-p/algokit-cli-go/internal/proc"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/engine"
+	"github.com/joe-p/algorand-cli-go/internal/httpx"
+	"github.com/joe-p/algorand-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/proc"
 )
 
-var logger = log.New("algokit.core.sandbox")
+var logger = log.New("algorand.core.sandbox")
 
 const (
 	DockerComposeMinimumVersion = "2.5.0"
@@ -148,27 +150,46 @@ func (s *ComposeSandbox) AlgodNetworkTemplateFilePath() string {
 	return filepath.Join(s.Directory, "algod_network_template.json")
 }
 
-func (s *ComposeSandbox) latestYAML() string { return DockerComposeYAML("algokit_" + s.Name) }
+func (s *ComposeSandbox) latestYAML() string { return DockerComposeYAML("algorand_" + s.Name) }
 
-// FromEnvironment finds the currently running AlgoKit LocalNet (if any).
-func FromEnvironment() (*ComposeSandbox, error) {
+func runningComposeProjects(filter string, excludeFromConsole bool) []map[string]any {
 	result, err := proc.Run(
-		[]string{engine.Get(), "compose", "ls", "--format", "json", "--filter", "name=algokit_sandbox*"},
-		proc.Options{BadReturnCodeErrorMessage: "Failed to list running LocalNet"},
+		[]string{engine.Get(), "compose", "ls", "--format", "json", "--filter", "name=" + filter},
+		proc.Options{BadReturnCodeErrorMessage: "Failed to list running LocalNet", ExcludeFromConsole: excludeFromConsole},
 	)
 	if err != nil {
-		logger.Debug("Error checking for existing sandbox: "+err.Error(), log.WithError(err))
-		return nil, nil
+		opts := []log.Option{log.WithError(err)}
+		if excludeFromConsole {
+			opts = append(opts, log.ExcludeFromConsole)
+		}
+		logger.Debug("Error checking for existing sandbox: "+err.Error(), opts...)
+		return nil
 	}
-
 	jsonLines := extractJSONLines(result.Output)
 	if len(jsonLines) == 0 {
-		return nil, nil
+		return nil
 	}
 	var data []map[string]any
 	if err := json.Unmarshal([]byte(jsonLines[0]), &data); err != nil {
-		logger.Info("Error checking config file: "+err.Error(), log.WithError(err))
-		return nil, nil
+		opts := []log.Option{log.WithError(err)}
+		if excludeFromConsole {
+			opts = append(opts, log.ExcludeFromConsole)
+		}
+		logger.Info("Error checking config file: "+err.Error(), opts...)
+		return nil
+	}
+	return data
+}
+
+// FromEnvironment finds the currently running Algorand LocalNet (if any).
+func FromEnvironment() (*ComposeSandbox, error) {
+	data := runningComposeProjects("algorand_sandbox*", false)
+	legacyData := runningComposeProjects("algokit_sandbox*", true)
+	if len(legacyData) > 0 {
+		if len(data) > 0 {
+			return nil, clierr.New("Both legacy algokit_sandbox* and current algorand_sandbox* LocalNet containers are running; stop and remove the legacy containers before continuing")
+		}
+		return nil, clierr.New("Legacy algokit_sandbox* containers are running; stop and remove them with the previous CLI or 'docker compose down' before using Algorand LocalNet")
 	}
 	if len(data) == 0 {
 		return nil, nil
@@ -283,9 +304,9 @@ func (s *ComposeSandbox) runComposeCommand(args string, level log.Level, badRetu
 
 // Up starts LocalNet and waits for it to become healthy.
 func (s *ComposeSandbox) Up() error {
-	logger.Info("Starting AlgoKit LocalNet now...")
+	logger.Info("Starting Algorand LocalNet now...")
 	// Create the goal_mount bind mount source ourselves, otherwise Docker (on Linux) creates it owned by root and
-	// `algokit goal` can't copy files into it. (The Python CLI doesn't do this.)
+	// `algorand goal` can't copy files into it. (The Python CLI doesn't do this.)
 	if err := os.MkdirAll(filepath.Join(s.Directory, "goal_mount"), 0o755); err != nil {
 		logger.Debug("Failed to create goal_mount directory: "+err.Error(), log.WithError(err))
 	}
@@ -296,28 +317,28 @@ func (s *ComposeSandbox) Up() error {
 	if _, err := s.runComposeCommand("up --detach --quiet-pull"+wait, log.Info, "Failed to start LocalNet"); err != nil {
 		return err
 	}
-	logger.Debug("AlgoKit LocalNet started, waiting for health check")
+	logger.Debug("Algorand LocalNet started, waiting for health check")
 	if waitForAlgod() && waitForIndexer() {
-		logger.Info("Started; execute `algokit goal` or `algokit localnet console` to interact with LocalNet.")
+		logger.Info("Started; execute `algorand goal` or `algorand localnet console` to interact with LocalNet.")
 	} else {
-		logger.Warning("AlgoKit LocalNet failed to return a successful health check")
+		logger.Warning("Algorand LocalNet failed to return a successful health check")
 	}
 	return nil
 }
 
 // Stop stops LocalNet's containers.
 func (s *ComposeSandbox) Stop() error {
-	logger.Info("Stopping AlgoKit LocalNet now...")
+	logger.Info("Stopping Algorand LocalNet now...")
 	if _, err := s.runComposeCommand("stop", log.Info, "Failed to stop LocalNet"); err != nil {
 		return err
 	}
-	logger.Info("LocalNet Stopped; execute `algokit localnet start` to start it again.")
+	logger.Info("LocalNet Stopped; execute `algorand localnet start` to start it again.")
 	return nil
 }
 
 // Down removes LocalNet's containers.
 func (s *ComposeSandbox) Down() error {
-	logger.Info("Cleaning up the running AlgoKit LocalNet...")
+	logger.Info("Cleaning up the running Algorand LocalNet...")
 	_, err := s.runComposeCommand("down", log.Debug, "")
 	return err
 }
@@ -447,10 +468,10 @@ func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
 		state = cached
 	}
 	if state.IndexerOutdated {
-		logger.Warning("indexer has a new version available, run `algokit localnet reset --update` to get the latest version")
+		logger.Warning("indexer has a new version available, run `algorand localnet reset --update` to get the latest version")
 	}
 	if state.AlgodOutdated {
-		logger.Warning("algod has a new version available, run `algokit localnet reset --update` to get the latest version")
+		logger.Warning("algod has a new version available, run `algorand localnet reset --update` to get the latest version")
 	}
 }
 
@@ -511,7 +532,7 @@ func shouldCheckImageVersions() bool {
 }
 
 func updateImageVersionCache(state imageVersionCache) {
-	// formatted like Python's json.dumps, since the file is shared with the Python CLI
+	// formatted like Python's json.dumps
 	content := fmt.Sprintf(`{"indexer_outdated": %t, "algod_outdated": %t}`, state.IndexerOutdated, state.AlgodOutdated)
 	if err := os.WriteFile(imageVersionCachePath(), []byte(content), 0o644); err != nil {
 		logger.Debug("Failed to update image version cache: " + err.Error())
@@ -527,15 +548,15 @@ func waitForService(url, token, headerName, serviceName string, timeout time.Dur
 		if err != nil {
 			lastErr = err
 		} else if health.OK() {
-			logger.Debug(fmt.Sprintf("AlgoKit LocalNet health check successful, %s is ready", serviceName))
+			logger.Debug(fmt.Sprintf("Algorand LocalNet health check successful, %s is ready", serviceName))
 			return true
 		} else {
-			logger.Debug(fmt.Sprintf("AlgoKit LocalNet health check returned %d, waiting", health.StatusCode))
+			logger.Debug(fmt.Sprintf("Algorand LocalNet health check returned %d, waiting", health.StatusCode))
 		}
 		time.Sleep(HealthCheckTimings.HealthTimeout)
 	}
 	if lastErr != nil {
-		logger.Debug("AlgoKit LocalNet health request failed for "+serviceName, log.WithError(lastErr))
+		logger.Debug("Algorand LocalNet health request failed for "+serviceName, log.WithError(lastErr))
 	}
 	return false
 }

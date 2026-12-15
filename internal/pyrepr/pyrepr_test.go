@@ -3,7 +3,7 @@ package pyrepr_test
 import (
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/pyrepr"
+	"github.com/joe-p/algorand-cli-go/internal/pyrepr"
 )
 
 func TestFromJSON(t *testing.T) {

@@ -3,7 +3,7 @@ package versions_test
 import (
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/versions"
+	"github.com/joe-p/algorand-cli-go/internal/versions"
 )
 
 func TestExtractTriple(t *testing.T) {

@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
 )
 
 func TestChunksBreakOnHyphens(t *testing.T) {
-	got := chunks("see https://dev.algorand.co/getting-started/algokit-quick-start/. re-a x--y")
-	want := []string{"see", " ", "https://dev.algorand.co/getting-", "started/algokit-", "quick-", "start/.", " ", "re-a", " ", "x", "--", "y"}
+	got := chunks("see https://dev.algorand.co/getting-started/algorand-quick-start/. re-a x--y")
+	want := []string{"see", " ", "https://dev.algorand.co/getting-", "started/algorand-", "quick-", "start/.", " ", "re-a", " ", "x", "--", "y"}
 	if !slices.Equal(got, want) {
 		t.Errorf("chunks = %q\nwant %q", got, want)
 	}

@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
 var logger = log.New("httpx")

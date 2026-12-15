@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
 // Input is where answers are read from; replaceable for testing.

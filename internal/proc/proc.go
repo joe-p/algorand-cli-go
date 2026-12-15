@@ -1,4 +1,4 @@
-// Package proc runs external processes with logging, equivalent to algokit.core.proc.
+// Package proc runs external processes with logging, equivalent to the Python CLI's proc module.
 package proc
 
 import (
@@ -12,11 +12,11 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/joe-p/algokit-cli-go/internal/clierr"
-	"github.com/joe-p/algokit-cli-go/internal/log"
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
+	"github.com/joe-p/algorand-cli-go/internal/log"
 )
 
-var logger = log.New("algokit.core.proc")
+var logger = log.New("algorand.core.proc")
 
 // Spec describes a process to execute.
 type Spec struct {
@@ -85,7 +85,9 @@ type Options struct {
 	Passthrough bool
 	// StdoutLogLevel is the level each output line is logged at (when not passing through). Defaults to Debug.
 	StdoutLogLevel log.Level
-	PassStdin      bool
+	// ExcludeFromConsole logs command output to the log file only instead of the console.
+	ExcludeFromConsole bool
+	PassStdin          bool
 }
 
 func cwdOr(dir string) string {
@@ -155,10 +157,12 @@ func (t *teeWriter) Write(p []byte) (int, error) {
 }
 
 // Run runs a process, capturing stdout and stderr (interleaved) and logging each line as it is received.
-// Equivalent to algokit.core.proc.run.
+// Equivalent to the Python CLI's proc.run.
 func Run(command []string, options Options) (Result, error) {
 	commandStr := strings.Join(command, " ")
-	logger.Debug("Running '" + commandStr + "' in '" + cwdOr(options.Dir) + "'")
+	if !options.ExcludeFromConsole {
+		logger.Debug("Running '" + commandStr + "' in '" + cwdOr(options.Dir) + "'")
+	}
 	level := options.StdoutLogLevel
 	if level == 0 {
 		level = log.Debug
@@ -167,6 +171,9 @@ func Run(command []string, options Options) (Result, error) {
 	var lines []string
 	onLine := func(line string) {
 		lines = append(lines, line)
+		if options.ExcludeFromConsole {
+			return
+		}
 		message := log.Bold(command[0]+":") + " " + strings.TrimSpace(line)
 		if options.Passthrough {
 			logger.Debug(message, log.ExcludeFromConsole)
@@ -223,7 +230,7 @@ type InteractiveOptions struct {
 }
 
 // RunInteractive runs a process attached to the current terminal, logging the command being executed but not its
-// output. Equivalent to algokit.core.proc.run_interactive.
+// output. Equivalent to the Python CLI's proc.run_interactive.
 func RunInteractive(command []string, options InteractiveOptions) (Result, error) {
 	commandStr := strings.Join(command, " ")
 	logger.Debug("Running '" + commandStr + "' in '" + cwdOr(options.Dir) + "'")

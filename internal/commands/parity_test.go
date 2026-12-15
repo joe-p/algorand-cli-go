@@ -1,4 +1,4 @@
-// Compares the output of this CLI against the approved output of the Python AlgoKit CLI test-suite
+// Compares the output of this CLI against the reference CLI test-suite's approval files
 // (internal/testsupport/testdata/python) for equivalent scenarios.
 package commands_test
 
@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
 // pythonFixture loads an approval file, adjusting it for this CLI's intentional differences.
@@ -21,12 +21,12 @@ func pythonFixture(t *testing.T, name string) string {
 	fixture := testsupport.PythonFixture(t, name)
 	// `explore` isn't part of this CLI
 	fixture = strings.ReplaceAll(fixture,
-		"Started; execute `algokit explore` to explore LocalNet in a web user interface.",
-		"Started; execute `algokit goal` or `algokit localnet console` to interact with LocalNet.")
+		"Started; execute `algorand explore` to explore LocalNet in a web user interface.",
+		"Started; execute `algorand goal` or `algorand localnet console` to interact with LocalNet.")
 	// HTTP request logging is debug level only
 	fixture = regexp.MustCompile(`(?m)^HTTP Request:`).ReplaceAllString(fixture, "DEBUG: HTTP Request:")
-	// `algokit config container-engine` isn't part of this CLI
-	return strings.ReplaceAll(fixture, "`algokit config container-engine`", "`algokit localnet config`")
+	// `config container-engine` isn't part of this CLI
+	return strings.ReplaceAll(fixture, "`algorand config container-engine`", "`algorand localnet config`")
 }
 
 // normalise drops trailing whitespace (the approval files have no trailing newline), and the debug line explaining
@@ -62,7 +62,7 @@ func TestTemplatesMatchPython(t *testing.T) {
 	}
 	assertOutput(t, configJSON.String(), pythonFixture(t, "config_json.txt"))
 	assertOutput(t, sandbox.ConduitYAML(), pythonFixture(t, "conduit_yaml.txt"))
-	assertOutput(t, sandbox.DockerComposeYAML("algokit_sandbox"), pythonFixture(t, "docker_compose_yml.txt"))
+	assertOutput(t, sandbox.DockerComposeYAML("algorand_sandbox"), pythonFixture(t, "docker_compose_yml.txt"))
 	assertOutput(t, sandbox.AlgodNetworkTemplate(), pythonFixture(t, "algod_network_template.txt"))
 }
 
@@ -188,7 +188,7 @@ func TestParityGoalInputOutputFiles(t *testing.T) {
 	cwd := filepath.Join(env.Root, "cwd")
 	env.WriteFile(filepath.Join(cwd, "approval.teal"), "\n#pragma version 8\nint 1\nreturn\n")
 	goalMount := filepath.Join(env.SandboxDir("sandbox"), "goal_mount")
-	env.Proc.Set("docker exec --interactive --workdir /root algokit_sandbox_algod goal clerk compile",
+	env.Proc.Set("docker exec --interactive --workdir /root algorand_sandbox_algod goal clerk compile",
 		[]string{"File compiled"}, 0, func() {
 			env.WriteFile(filepath.Join(goalMount, "approval.compiled"), "compiled")
 		})

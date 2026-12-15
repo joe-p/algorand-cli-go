@@ -3,8 +3,8 @@ DEBUG: docker: {"version": "v2.5.0"}
 DEBUG: Running 'docker version' in '{current_working_directory}'
 DEBUG: docker: STDOUT
 DEBUG: docker: STDERR
-DEBUG: Running 'docker compose ls --format json --filter name=algokit_sandbox*' in '{current_working_directory}'
-DEBUG: docker: [{"Name": "algokit_sandbox", "Status": "running", "ConfigFiles": "{app_config}/sandbox/docker-compose.yml"}]
+DEBUG: Running 'docker compose ls --format json --filter name=algorand_sandbox*' in '{current_working_directory}'
+DEBUG: docker: [{"Name": "algorand_sandbox", "Status": "running", "ConfigFiles": "{app_config}/sandbox/docker-compose.yml"}]
 DEBUG: The sandbox directory does not exist yet; creating it
 DEBUG: Running 'docker image inspect algorand/indexer:latest --format {{range .RepoDigests}}{{println .}}{{end}}' in '{current_working_directory}'
 DEBUG: docker: tag@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -13,24 +13,24 @@ DEBUG: Running 'docker image inspect algorand/algod:latest --format {{range .Rep
 DEBUG: docker: tag@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 HTTP Request: GET https://registry.hub.docker.com/v2/repositories/algorand/algod/tags/latest "HTTP/1.1 200 OK"
 DEBUG: LocalNet compose file does not exist yet; writing it out for the first time
-Starting AlgoKit LocalNet now...
+Starting Algorand LocalNet now...
 DEBUG: Running 'docker compose up --detach --quiet-pull --wait' in '{app_config}/sandbox'
 docker: STDOUT
 docker: STDERR
-DEBUG: AlgoKit LocalNet started, waiting for health check
+DEBUG: Algorand LocalNet started, waiting for health check
 HTTP Request: GET http://localhost:4001/v2/status "HTTP/1.1 200 OK"
-DEBUG: AlgoKit LocalNet health check successful, algod is ready
+DEBUG: Algorand LocalNet health check successful, algod is ready
 HTTP Request: GET http://localhost:8980/health "HTTP/1.1 200 OK"
-DEBUG: AlgoKit LocalNet health check successful, indexer is ready
-Started; execute `algokit explore` to explore LocalNet in a web user interface.
+DEBUG: Algorand LocalNet health check successful, indexer is ready
+Started; execute `algorand explore` to explore LocalNet in a web user interface.
 ----
 {app_config}/sandbox/docker-compose.yml:
 ----
-name: "algokit_sandbox"
+name: "algorand_sandbox"
 
 services:
   algod:
-    container_name: "algokit_sandbox_algod"
+    container_name: "algorand_sandbox_algod"
     image: algorand/algod:latest
     ports:
       - 4001:8080
@@ -53,7 +53,7 @@ services:
       - ./goal_mount:/root/goal_mount
 
   conduit:
-    container_name: "algokit_sandbox_conduit"
+    container_name: "algorand_sandbox_conduit"
     image: algorandfoundation/conduit-localnet:latest
     restart: unless-stopped
     volumes:
@@ -65,7 +65,7 @@ services:
       - algod
 
   indexer-db:
-    container_name: "algokit_sandbox_postgres"
+    container_name: "algorand_sandbox_postgres"
     image: postgres:16-alpine
     ports:
       - 5443:5432
@@ -76,7 +76,7 @@ services:
       POSTGRES_DB: indexerdb
 
   indexer:
-    container_name: "algokit_sandbox_indexer"
+    container_name: "algorand_sandbox_indexer"
     image: algorand/indexer:latest
     ports:
       - 8980:8980

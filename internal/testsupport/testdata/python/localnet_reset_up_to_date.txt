@@ -3,9 +3,9 @@ DEBUG: docker: {"version": "v2.5.0"}
 DEBUG: Running 'docker version' in '{current_working_directory}'
 DEBUG: docker: STDOUT
 DEBUG: docker: STDERR
-DEBUG: Running 'docker compose ls --format json --filter name=algokit_sandbox*' in '{current_working_directory}'
-DEBUG: docker: [{"Name": "algokit_sandbox", "Status": "running", "ConfigFiles": "{app_config}/sandbox/docker-compose.yml"}]
-Cleaning up the running AlgoKit LocalNet...
+DEBUG: Running 'docker compose ls --format json --filter name=algorand_sandbox*' in '{current_working_directory}'
+DEBUG: docker: [{"Name": "algorand_sandbox", "Status": "running", "ConfigFiles": "{app_config}/sandbox/docker-compose.yml"}]
+Cleaning up the running Algorand LocalNet...
 DEBUG: Running 'docker compose down' in '{app_config}/sandbox'
 DEBUG: docker: STDOUT
 DEBUG: docker: STDERR
@@ -15,13 +15,13 @@ HTTP Request: GET https://registry.hub.docker.com/v2/repositories/algorand/index
 DEBUG: Running 'docker image inspect algorand/algod:latest --format {{range .RepoDigests}}{{println .}}{{end}}' in '{current_working_directory}'
 DEBUG: docker: tag@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 HTTP Request: GET https://registry.hub.docker.com/v2/repositories/algorand/algod/tags/latest "HTTP/1.1 200 OK"
-Starting AlgoKit LocalNet now...
+Starting Algorand LocalNet now...
 DEBUG: Running 'docker compose up --detach --quiet-pull --wait' in '{app_config}/sandbox'
 docker: STDOUT
 docker: STDERR
-DEBUG: AlgoKit LocalNet started, waiting for health check
+DEBUG: Algorand LocalNet started, waiting for health check
 HTTP Request: GET http://localhost:4001/v2/status "HTTP/1.1 200 OK"
-DEBUG: AlgoKit LocalNet health check successful, algod is ready
+DEBUG: Algorand LocalNet health check successful, algod is ready
 HTTP Request: GET http://localhost:8980/health "HTTP/1.1 200 OK"
-DEBUG: AlgoKit LocalNet health check successful, indexer is ready
-Started; execute `algokit explore` to explore LocalNet in a web user interface.
+DEBUG: Algorand LocalNet health check successful, indexer is ready
+Started; execute `algorand explore` to explore LocalNet in a web user interface.

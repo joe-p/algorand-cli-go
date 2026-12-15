@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/joe-p/algokit-cli-go/internal/sandbox"
-	"github.com/joe-p/algokit-cli-go/internal/testsupport"
+	"github.com/joe-p/algorand-cli-go/internal/sandbox"
+	"github.com/joe-p/algorand-cli-go/internal/testsupport"
 )
 
 func newSandbox(t *testing.T) *sandbox.ComposeSandbox {
@@ -75,8 +75,8 @@ func TestComposeFileStatusNamed(t *testing.T) {
 }
 
 func TestDockerComposeYAMLName(t *testing.T) {
-	yaml := sandbox.DockerComposeYAML("algokit_sandbox_test")
-	for _, want := range []string{`name: "algokit_sandbox_test"`, `container_name: "algokit_sandbox_test_algod"`, "- 4001:8080"} {
+	yaml := sandbox.DockerComposeYAML("algorand_sandbox_test")
+	for _, want := range []string{`name: "algorand_sandbox_test"`, `container_name: "algorand_sandbox_test_algod"`, "- 4001:8080"} {
 		if !strings.Contains(yaml, want) {
 			t.Errorf("compose yaml doesn't contain %q", want)
 		}

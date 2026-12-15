@@ -1,4 +1,4 @@
-// Package engine stores the active container engine (docker or podman), shared with the Python CLI.
+// Package engine stores the active container engine (docker or podman).
 package engine
 
 import (
@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/joe-p/algokit-cli-go/internal/conf"
+	"github.com/joe-p/algorand-cli-go/internal/conf"
 )
 
 const (
