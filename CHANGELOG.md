@@ -1,3 +1,10 @@
+# 0.3.0 - December 15th, 2026
+
+## Breaking Changes
+
+- Remove legacy `algokit` configuration migration and `ALGOKIT_*` environment variable fallback
+- Add `algorand localnet stop --legacy` to stop legacy `algokit_sandbox*` LocalNet containers
+
 # 0.2.0 - December 15th, 2026
 
 ## Breaking Changes
