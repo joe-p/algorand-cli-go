@@ -19,6 +19,8 @@ func setupLocalnet(t *testing.T) *testsupport.Env {
 	env := testsupport.Setup(t)
 	env.MockComposeVersion("v2.5.0")
 	env.Proc.Set("docker compose config --services", []string{"algod", "conduit", "indexer-db", "indexer"}, 0)
+	// Source refs resolve unless a test mocks otherwise.
+	env.Proc.Set("git ls-remote", []string{commitA + "\trefs/heads/master"}, 0)
 	return env
 }
 

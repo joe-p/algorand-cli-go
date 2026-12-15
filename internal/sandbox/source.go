@@ -53,6 +53,10 @@ func validateServiceImage(image string) error {
 	if image == "" || strings.ContainsRune(image, '$') || hasWhitespaceOrControl(image) {
 		return fmt.Errorf("image must be a nonblank reference without whitespace or '$'")
 	}
+	// The image is passed to the container engine as an argument.
+	if strings.HasPrefix(image, "-") {
+		return fmt.Errorf("image must not start with '-'")
+	}
 	return nil
 }
 
@@ -90,14 +94,29 @@ type AlgodSource = ServiceSource
 
 type sourceSpec struct {
 	name, repo, ref, image, dockerfile string
-	// instance is the full name of the LocalNet the spec belongs to. It keys
-	// local image tags so rebuilding one LocalNet never replaces the image
-	// another LocalNet runs.
+	// instance identifies the LocalNet the spec belongs to (see
+	// instanceKey). It keys local image tags so rebuilding one LocalNet never
+	// replaces the image another LocalNet runs.
 	instance string
 	source   **ServiceSource
 }
 
+// instanceKey identifies this LocalNet for image tags. The full name alone is
+// not unique: LocalNets with the same name can live in different config
+// directories, so the resolved directory is included.
+func (s *ComposeSandbox) instanceKey() string {
+	dir := filepath.Clean(s.Directory)
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return s.Name + "\x00" + dir
+}
+
 func (s *ComposeSandbox) sourceSpecs() []sourceSpec {
+	instance := s.instanceKey()
 	indexerDockerfile := strings.NewReplacer(
 		"{{BINARY}}", "algorand-indexer", "{{DATA_ENV}}", "INDEXER_DATA",
 		"{{GENERATE}}", "go generate ./idb/postgres/internal/schema", "{{VALIDATE}}", "",
@@ -107,9 +126,9 @@ func (s *ComposeSandbox) sourceSpecs() []sourceSpec {
 		"{{VALIDATE}}", "RUN /out/conduit list | grep -q localnet_algod || { echo 'Conduit source must include the localnet_algod importer' >&2; exit 1; }",
 	).Replace(serviceDockerfile)
 	return []sourceSpec{
-		{"algod", DefaultAlgodRepo, DefaultAlgodRef, AlgorandImage, algodDockerfile, s.Name, &s.Source},
-		{"indexer", DefaultIndexerRepo, DefaultIndexerRef, IndexerImage, indexerDockerfile, s.Name, &s.IndexerSource},
-		{"conduit", DefaultConduitRepo, DefaultConduitRef, ConduitImage, conduitDockerfile, s.Name, &s.ConduitSource},
+		{"algod", DefaultAlgodRepo, DefaultAlgodRef, AlgorandImage, algodDockerfile, instance, &s.Source},
+		{"indexer", DefaultIndexerRepo, DefaultIndexerRef, IndexerImage, indexerDockerfile, instance, &s.IndexerSource},
+		{"conduit", DefaultConduitRepo, DefaultConduitRef, ConduitImage, conduitDockerfile, instance, &s.ConduitSource},
 	}
 }
 
@@ -148,11 +167,17 @@ func (s *ComposeSandbox) loadSources() error {
 }
 
 // SourceImageTag returns the local tag of a source-built service image. The tag
-// is specific to the LocalNet (instance is its full name), so LocalNets that
+// is specific to the LocalNet (instance identifies it), so LocalNets that
 // build the same repo and ref never share, and so never replace, each other's image.
 func SourceImageTag(instance, service, repo, ref string) string {
 	hash := sha256.Sum256([]byte(instance + "\x00" + repo + "\x00" + ref))
 	return fmt.Sprintf("algorand-%s:%x", service, hash[:12])
+}
+
+// SourceImageTag returns the local tag this LocalNet uses for a service built
+// from repo at ref.
+func (s *ComposeSandbox) SourceImageTag(service, repo, ref string) string {
+	return SourceImageTag(s.instanceKey(), service, repo, ref)
 }
 
 func (spec sourceSpec) tag(source *ServiceSource) string {
@@ -328,7 +353,22 @@ func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
 		beforeCommit = imageSourceCommit(engineName, before)
 		beforeDockerfile = imageLabel(engineName, before, dockerfileLabel)
 	}
-	if err := buildServiceSource(engineName, change.spec, &change.source); err != nil {
+	nonce, resolved := buildNonce(&change.source)
+	// An unchanged selection that already has an image can keep running it
+	// when the ref can't be checked or rebuilt (offline, no git, a private
+	// repo, ...); `algorand localnet reset --update` rebuilds it explicitly.
+	keepExisting := before != "" && !change.ChangesDefinition()
+	if keepExisting && !resolved {
+		logger.Warning(fmt.Sprintf("Unable to resolve %s at %s; using the existing local %s image. "+
+			"Run `algorand localnet reset --update` to rebuild it", change.source.Repo, change.source.Ref, change.spec.name))
+		return nil
+	}
+	if err := buildServiceSource(engineName, change.spec, &change.source, nonce); err != nil {
+		if keepExisting && localImageID(engineName, tag) == before {
+			logger.Warning(fmt.Sprintf("Failed to rebuild %s from source; using the existing local image. "+
+				"Run `algorand localnet reset --update` to try again", change.spec.name))
+			return nil
+		}
 		return err
 	}
 	after := localImageID(engineName, tag)
@@ -565,7 +605,8 @@ func (s *ComposeSandbox) RebuildSources() (*SourceRebuild, error) {
 		}
 		tag := spec.tag(*spec.source)
 		before := localImageID(rebuild.engineName, tag)
-		if err := buildServiceSource(rebuild.engineName, spec, *spec.source); err != nil {
+		nonce, _ := buildNonce(*spec.source)
+		if err := buildServiceSource(rebuild.engineName, spec, *spec.source, nonce); err != nil {
 			if restoreErr := rebuild.Restore(); restoreErr != nil {
 				logger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
 			}
@@ -638,7 +679,8 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		if err := ensureImageMissing(engineName, spec.tag(source), result.Output+result.Stderr); err != nil {
 			return err
 		}
-		if err := buildServiceSource(engineName, spec, source); err != nil {
+		nonce, _ := buildNonce(source)
+		if err := buildServiceSource(engineName, spec, source, nonce); err != nil {
 			return err
 		}
 	}
@@ -666,10 +708,10 @@ func ensureImageMissing(engineName, image, inspectOutput string) error {
 // It is derived from the commit the ref currently resolves to, so rebuilding an
 // unchanged ref reuses the build cache while a moved ref fetches and rebuilds.
 // If the ref can't be resolved locally (no git, private repo, ...), a unique
-// nonce forces a fresh fetch instead.
-func buildNonce(source *ServiceSource) string {
+// nonce forces a fresh fetch instead, and resolved is false.
+func buildNonce(source *ServiceSource) (nonce string, resolved bool) {
 	if commitPattern.MatchString(source.Ref) {
-		return source.Ref
+		return source.Ref, true
 	}
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
@@ -687,13 +729,13 @@ func buildNonce(source *ServiceSource) string {
 		}
 		if len(resolved) > 0 {
 			hash := sha256.Sum256([]byte(strings.Join(resolved, "\n")))
-			return fmt.Sprintf("%x", hash[:16])
+			return fmt.Sprintf("%x", hash[:16]), true
 		}
 	}
-	return fmt.Sprintf("%d", time.Now().UnixNano())
+	return fmt.Sprintf("%d", time.Now().UnixNano()), false
 }
 
-func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSource) error {
+func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSource, nonce string) error {
 	dir, err := os.MkdirTemp("", "algorand-"+spec.name+"-build-")
 	if err != nil {
 		return err
@@ -711,7 +753,7 @@ func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSourc
 		"--label", dockerfileLabel + "=" + spec.dockerfileHash(),
 		"--build-arg", prefix + "_REPO=" + source.Repo,
 		"--build-arg", prefix + "_REF=" + source.Ref,
-		"--build-arg", "BUILD_NONCE=" + buildNonce(source), dir}, proc.Options{
+		"--build-arg", "BUILD_NONCE=" + nonce, dir}, proc.Options{
 		StdoutLogLevel: log.Info, BadReturnCodeErrorMessage: "Failed to build " + spec.name + " from source",
 	})
 	return err

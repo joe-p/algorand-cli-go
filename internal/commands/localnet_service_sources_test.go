@@ -198,7 +198,11 @@ func TestLocalnetSourceBuildFailureIsAtomic(t *testing.T) {
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	env.WriteLatestCompose("sandbox")
-	env.Proc.Set("docker build --tag "+sandbox.SourceImageTag("sandbox", "indexer", sandbox.DefaultIndexerRepo, "feature/test"), nil, 1)
+	sb, err := sandbox.Open("sandbox", env.AppConfigDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Proc.Set("docker build --tag "+sb.SourceImageTag("indexer", sandbox.DefaultIndexerRepo, "feature/test"), nil, 1)
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"},"indexerSource":{"ref":"feature/test"}}`)
 	result := env.Invoke("", "localnet", "start", "--config", path)
 	assertExitCode(t, result, 1)

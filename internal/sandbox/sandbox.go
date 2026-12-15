@@ -457,10 +457,20 @@ func (s *ComposeSandbox) Stop() error {
 	return nil
 }
 
-// Down removes LocalNet's containers.
+// Down removes LocalNet's containers. Like the Python CLI, a failing
+// `compose down` is ignored; use DownOrFail where a failure must stop the caller.
 func (s *ComposeSandbox) Down() error {
 	logger.Info("Cleaning up the running Algorand LocalNet...")
 	_, err := s.runComposeCommand("down", log.Debug, "")
+	return err
+}
+
+// DownOrFail removes LocalNet's containers and returns an error if `compose
+// down` fails, so callers can roll back instead of recreating the network
+// from changed images or configuration.
+func (s *ComposeSandbox) DownOrFail() error {
+	logger.Info("Cleaning up the running Algorand LocalNet...")
+	_, err := s.runComposeCommand("down", log.Debug, "Failed to remove the existing LocalNet containers")
 	return err
 }
 

@@ -218,7 +218,6 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	if err != nil {
 		return err
 	}
-
 	settings := sb.Settings
 	if localnetConfig != nil {
 		if localnetConfig.DevMode != nil {
@@ -229,6 +228,19 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 	hasSettings := settings.DevMode != nil || settings.VFuture != nil
+	// Older LocalNets may have a compose file but no network template. Network
+	// settings are compared with and applied to the template, so ask for a
+	// reset (which regenerates it) rather than failing on a missing file.
+	if hasSettings && status != sandbox.Missing {
+		if _, statErr := os.Stat(sb.AlgodNetworkTemplateFilePath()); errors.Is(statErr, os.ErrNotExist) {
+			fix := "run `algorand localnet reset` to regenerate its configuration"
+			if hasName {
+				fix = "restore the file, or delete the directory to recreate this LocalNet"
+			}
+			return clierr.New("LocalNet in %s has no algod_network_template.json, which is needed to apply "+
+				"devMode/vFuture; %s", sb.Directory, fix)
+		}
+	}
 	baseSettings := settings
 	if hasSettings {
 		// Explicit CLI dev flags override the JSON and saved settings. Without
@@ -302,10 +314,21 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// containers from the new image and lose chain state.
 	committed := false
 	var restoreConfiguration func() error
+	// stoppedActive is the other LocalNet this start stopped, restarted if the
+	// start then fails before this LocalNet is brought up.
+	var stoppedActive *sandbox.ComposeSandbox
 	defer func() {
 		if err == nil || committed {
 			return
 		}
+		defer func() {
+			if stoppedActive == nil {
+				return
+			}
+			if restartErr := stoppedActive.Up(); restartErr != nil {
+				localnetLogger.Warning(fmt.Sprintf("Failed to restart the previously running LocalNet %s: %v", stoppedActive.Name, restartErr))
+			}
+		}()
 		if restoreConfiguration != nil {
 			if restoreErr := restoreConfiguration(); restoreErr != nil {
 				localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous LocalNet configuration: %v", restoreErr))
@@ -363,7 +386,8 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		return err
 	}
 	// Ask now, but only stop the other LocalNet once this one's configuration
-	// has been applied, so a failure before then leaves it running.
+	// has been applied, so a failure before then leaves it running. A failure
+	// after stopping it restarts it.
 	stopActive := active != nil && sandbox.FullName(name) != active.Name
 	if stopActive {
 		localnetLogger.Debug("LocalNet is already running.")
@@ -474,12 +498,13 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if err := active.Stop(); err != nil {
 			return err
 		}
+		stoppedActive = active
 	}
 
 	if resetRequired && status != sandbox.Missing {
 		// A failed Down leaves the existing network in place, so the deferred
 		// rollback still restores its images and configuration.
-		if err := sb.Down(); err != nil {
+		if err := sb.DownOrFail(); err != nil {
 			return err
 		}
 	}
@@ -592,7 +617,7 @@ func runReset(update bool, configPath string, check bool) error {
 // plain start doesn't recreate containers from the new images and lose chain
 // state. Otherwise the previous images are no longer used and are removed.
 func downAfterRebuild(sb *sandbox.ComposeSandbox, rebuild *sandbox.SourceRebuild) error {
-	if err := sb.Down(); err != nil {
+	if err := sb.DownOrFail(); err != nil {
 		if restoreErr := rebuild.Restore(); restoreErr != nil {
 			localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
 		}

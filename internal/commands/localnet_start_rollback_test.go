@@ -123,3 +123,110 @@ func TestLocalnetConfigKeepsNamedLocalnetCompose(t *testing.T) {
 	}
 	assertRan(t, env, "podman compose up --detach --quiet-pull", true)
 }
+
+func TestLocalnetSourceImageTagsArePerConfigDirectory(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	defaultTag := buildArg(t, sourceBuilds(env)[0], "--tag")
+	customDir := filepath.Join(env.Root, "custom")
+	if err := os.Mkdir(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env.Proc.Calls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config-dir", customDir, "--config", path), 0)
+	if customTag := buildArg(t, sourceBuilds(env)[0], "--tag"); customTag == defaultTag {
+		t.Errorf("same-named LocalNets in different directories share the image tag %s", customTag)
+	}
+}
+
+func TestLocalnetStartDownBadExitRestoresSourceImage(t *testing.T) {
+	env, path := prepareRebuiltSource(t, commitB)
+	env.Proc.BadExit("docker compose down")
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"), 1)
+	if !restoredPreviousImage(env) {
+		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
+	}
+	assertRan(t, env, "docker image rm sha256:old", false)
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
+}
+
+func TestLocalnetResetUpdateDownBadExitRestoresSourceImage(t *testing.T) {
+	env, _ := prepareRebuiltSource(t, commitB)
+	env.MockRunningLocalnet("sandbox_foo")
+	env.Proc.BadExit("docker compose down")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 1)
+	if !restoredPreviousImage(env) {
+		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
+	}
+	assertRan(t, env, "docker image rm sha256:old", false)
+}
+
+func TestLocalnetFailedStartRestartsStoppedLocalnet(t *testing.T) {
+	env, path := prepareRebuiltSource(t, commitB)
+	env.MockRunningLocalnet("sandbox_bar")
+	env.Proc.BadExit("docker compose down")
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"), 1)
+	assertRan(t, env, "docker compose stop", true)
+	var restarted bool
+	for _, call := range env.Proc.Calls {
+		if strings.HasPrefix(call.String(), "docker compose up") {
+			if filepath.Base(call.Dir) != "sandbox_bar" {
+				t.Errorf("failed start brought up %s", call.Dir)
+			}
+			restarted = true
+		}
+	}
+	if !restarted {
+		t.Errorf("the stopped LocalNet was not restarted: %v", env.Proc.Commands())
+	}
+}
+
+func TestLocalnetUnresolvedRefKeepsExistingSourceImage(t *testing.T) {
+	env, path := prepareRebuiltSource(t, commitB)
+	env.Proc.BadExit("git ls-remote")
+	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
+	assertExitCode(t, result, 0)
+	assertContains(t, result.Output, "using the existing local algod image")
+	if builds := sourceBuilds(env); len(builds) != 0 {
+		t.Errorf("unresolved ref rebuilt the existing image: %v", builds)
+	}
+	assertRan(t, env, "docker compose down", false)
+}
+
+func TestLocalnetFailedRebuildKeepsExistingSourceImage(t *testing.T) {
+	env, path := prepareRebuiltSource(t, commitB)
+	env.Proc.Set("docker build", nil, 1)
+	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
+	assertExitCode(t, result, 0)
+	assertContains(t, result.Output, "Failed to rebuild algod from source; using the existing local image")
+	assertRan(t, env, "docker compose down", false)
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
+}
+
+func TestLocalnetStartSettingsWithoutNetworkTemplateAsksForReset(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	env.WriteLatestCompose("sandbox")
+	if err := os.Remove(filepath.Join(env.SandboxDir("sandbox"), "algod_network_template.json")); err != nil {
+		t.Fatal(err)
+	}
+	path := localnetConfigFile(env, `{"vFuture":true}`)
+	result := env.Invoke("", "localnet", "start", "--config", path)
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "has no algod_network_template.json")
+	assertContains(t, result.Output, "algorand localnet reset")
+}
+
+func TestLocalnetImageStartingWithDashIsRejected(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	path := localnetConfigFile(env, `{"algodSource":{"image":"--all-tags"}}`)
+	result := env.Invoke("", "localnet", "start", "--config", path)
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "must not start with '-'")
+	assertRan(t, env, "docker pull", false)
+}
