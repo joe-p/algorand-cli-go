@@ -303,12 +303,35 @@ func TestLocalnetConfigEngineSwitchRebuildsSources(t *testing.T) {
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
 	env.MockRunningLocalnet("sandbox_source")
+	env.Proc.BadExit("podman image inspect")
+	env.Proc.Set("podman build", nil, 0, func() { env.Proc.Set("podman image inspect", nil, 0) })
+	env.Proc.Calls = nil
 	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 0)
 	builds := sourceBuilds(env)
-	if len(builds) != 2 || builds[1].Command[0] != "podman" {
-		t.Fatalf("engine switch did not rebuild source with new engine: %v", builds)
+	if len(builds) != 1 || builds[0].Command[0] != "podman" {
+		t.Fatalf("engine switch did not build missing source with new engine: %v", builds)
+	}
+	commands := env.Proc.Commands()
+	if build, down := slices.Index(commands, builds[0].String()), slices.Index(commands, "docker compose down"); build < 0 || down < 0 || build > down {
+		t.Errorf("source must be built before stopping LocalNet: %v", commands)
 	}
 	assertRan(t, env, "podman compose up --detach --quiet-pull", true)
+}
+
+func TestLocalnetConfigEngineSwitchBuildFailureLeavesLocalnetRunning(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
+	env.MockRunningLocalnet("sandbox_source")
+	env.Proc.BadExit("podman image inspect")
+	env.Proc.BadExit("podman build")
+	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 1)
+	assertRan(t, env, "docker compose down", false)
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "active-container-engine")); !os.IsNotExist(err) {
+		t.Errorf("failed engine switch saved the new engine: %v", err)
+	}
 }
 
 func TestLocalnetStartRebuildsMissingSourceImage(t *testing.T) {

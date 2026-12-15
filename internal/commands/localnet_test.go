@@ -307,10 +307,11 @@ func TestLocalnetStartNoDevRestarts(t *testing.T) {
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
 }
 
-func TestLocalnetStartDevForceDoesntPromptOrRestart(t *testing.T) {
+func TestLocalnetStartDevForceRestartsWithoutPrompt(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
 	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
 	env.WriteLatestCompose("sandbox")
 	templatePath := filepath.Join(env.SandboxDir("sandbox"), "algod_network_template.json")
 	env.WriteFile(templatePath, strings.Replace(env.ReadFile(templatePath), `"DevMode": true`, `"DevMode": false`, 1))
@@ -321,8 +322,25 @@ func TestLocalnetStartDevForceDoesntPromptOrRestart(t *testing.T) {
 	if len(env.ConfirmCalls) != 0 {
 		t.Errorf("unexpected prompts: %v", env.ConfirmCalls)
 	}
-	assertRan(t, env, "docker compose down", false)
+	assertRan(t, env, "docker compose down", true)
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
 	assertContains(t, env.ReadFile(templatePath), `"DevMode": true`)
+}
+
+func TestLocalnetStartDeclinedDevRestartStillStarts(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
+	env.WriteLatestCompose("sandbox")
+	env.ConfirmAnswer = false
+
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--no-dev"), 0)
+	if len(env.ConfirmCalls) != 1 {
+		t.Errorf("expected one restart prompt: %v", env.ConfirmCalls)
+	}
+	assertRan(t, env, "docker compose down", false)
+	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
 }
 
 func TestLocalnetStartCustomConfigDir(t *testing.T) {

@@ -9,11 +9,17 @@ ARG BUILD_NONCE
 RUN test -n "$BUILD_NONCE" && git init /src && \
     git -C /src remote add origin "$SOURCE_REPO" && \
     git -C /src fetch --depth=1 -- origin "$SOURCE_REF" && \
-    git -C /src checkout --detach FETCH_HEAD && git -C /src rev-parse HEAD
+    git -C /src checkout --detach FETCH_HEAD && \
+    git -C /src rev-parse HEAD > /source-commit && cat /source-commit
 WORKDIR /src
+# Since Go 1.21 a "go 1.N" directive means 1.N.0, which is the release download name.
 RUN GO_VERSION="$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' go.mod)" && \
     if [ -z "$GO_VERSION" ]; then GO_VERSION="$(awk '$1 == "go" { print $2 }' go.mod)"; fi && \
-    test -n "$GO_VERSION" && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" && \
+    test -n "$GO_VERSION" && \
+    case "$GO_VERSION" in \
+      1.*.*) ;; \
+      1.*) if [ "${GO_VERSION#1.}" -ge 21 ] 2>/dev/null; then GO_VERSION="$GO_VERSION.0"; fi ;; \
+    esac && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" && \
     curl --fail --location "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /go.tar.gz && \
     tar -C /usr/local -xzf /go.tar.gz && rm /go.tar.gz
 ENV PATH=/usr/local/go/bin:${PATH} CGO_ENABLED=0
@@ -31,6 +37,8 @@ RUN groupadd --gid=999 --system algorand && \
     update-ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/{{BINARY}} /usr/local/bin/{{BINARY}}
 COPY --from=builder /out/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# Lets the CLI tell whether a rebuild of a moving ref changed the source.
+COPY --from=builder /source-commit /usr/local/share/algorand/source-commit
 ENV {{DATA_ENV}}=/data
 WORKDIR /data
 ENTRYPOINT ["docker-entrypoint.sh"]

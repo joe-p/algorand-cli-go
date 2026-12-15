@@ -153,17 +153,16 @@ func runConfig(engineName string, force bool) error {
 		if err := sb.ValidateConfiguration(); err != nil {
 			return err
 		}
-		previousEngine := engine.Get()
+		// Build any source images the new engine lacks before stopping LocalNet
+		// or saving the engine, so a failed build leaves LocalNet unchanged.
+		if err := sb.EnsureSourceImages(engineName); err != nil {
+			return err
+		}
 		if err := sb.Down(); err != nil {
 			return err
 		}
 		if err := engine.Save(engineName); err != nil {
 			return err
-		}
-		if engineName != previousEngine && sb.HasSourceBuilds() {
-			if err := sb.RebuildSources(); err != nil {
-				return err
-			}
 		}
 		if err := sb.WriteComposeFile(); err != nil {
 			return err
@@ -268,13 +267,40 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	}
 
 	// Build before stopping any running LocalNet so a failed build leaves it running.
+	var rebuilt []*sandbox.ServiceChange
 	for _, change := range serviceChanges {
 		if err := sb.BuildServiceChange(change); err != nil {
 			return err
 		}
 		if status != sandbox.Missing && !change.ChangesDefinition() && change.ImageReplaced() {
-			localnetLogger.Warning(fmt.Sprintf("The %s image was rebuilt with changes; recreating LocalNet, which clears all chain state", change.Service()))
+			rebuilt = append(rebuilt, change)
+		}
+	}
+	// A rebuild of an unchanged selection picked up new commits (or a new
+	// Dockerfile). Using it means recreating the network, so ask first and keep
+	// the previous image if declined.
+	if len(rebuilt) > 0 && !resetRequired {
+		names := make([]string, len(rebuilt))
+		for i, change := range rebuilt {
+			names[i] = change.Service()
+		}
+		apply := force
+		if !force {
+			apply, err = prompt.Confirm(fmt.Sprintf("The rebuilt %s image contains source changes. Using it requires recreating "+
+				"the network and clearing all chain state. Continue?", strings.Join(names, ", ")), true)
+			if err != nil {
+				return err
+			}
+		}
+		if apply {
 			resetRequired = true
+		} else {
+			for _, change := range rebuilt {
+				if err := sb.RestorePreviousImage(change); err != nil {
+					return err
+				}
+				localnetLogger.Info(fmt.Sprintf("Keeping the previous %s image", change.Service()))
+			}
 		}
 	}
 
@@ -353,15 +379,16 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			}
 			localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(devMode)))
 			if !resetRequired {
-				if force {
-					return nil
+				restart := force
+				if !force {
+					restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
+						"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(devMode)), true)
+					if err != nil {
+						return err
+					}
 				}
-				restart, err := prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
-					"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(devMode)), true)
-				if err != nil || !restart {
-					return err
-				}
-				resetRequired = true
+				// Declining still starts LocalNet, keeping the existing network.
+				resetRequired = restart
 			}
 		}
 	}

@@ -420,7 +420,7 @@ func (s *ComposeSandbox) runComposeCommand(args string, level log.Level, badRetu
 
 // Up starts LocalNet and waits for it to become healthy.
 func (s *ComposeSandbox) Up() error {
-	if err := s.ensureSourceImages(); err != nil {
+	if err := s.EnsureSourceImages(engine.Get()); err != nil {
 		return err
 	}
 	logger.Info("Starting Algorand LocalNet now...")
@@ -611,7 +611,12 @@ func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
 		if checkAlgod {
 			state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
 		}
-		updateImageVersionCache(state)
+		// The cache is shared by every LocalNet, so only refresh it after a
+		// complete check; otherwise other LocalNets would trust a stale result
+		// for the skipped image until the cache expires again.
+		if checkAlgod && checkIndexer {
+			updateImageVersionCache(state)
+		}
 	} else if !cached {
 		return
 	}

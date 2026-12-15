@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -76,13 +77,36 @@ func networkTemplateWithSettings(content string, settings NetworkSettings) (stri
 }
 
 // NetworkSettingsChanged checks whether applying settings changes genesis.
+// Templates are compared by value, so formatting differences don't count.
 func (s *ComposeSandbox) NetworkSettingsChanged(settings NetworkSettings) (bool, error) {
 	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
 	if err != nil {
 		return false, err
 	}
 	updated, err := networkTemplateWithSettings(string(content), settings)
-	return updated != string(content), err
+	if err != nil || updated == string(content) {
+		return false, err
+	}
+	before, err := decodeNetworkTemplate(string(content))
+	if err != nil {
+		return false, err
+	}
+	after, err := decodeNetworkTemplate(updated)
+	if err != nil {
+		return false, err
+	}
+	return !reflect.DeepEqual(before, after), nil
+}
+
+// decodeNetworkTemplate parses a network template, keeping numbers as written.
+func decodeNetworkTemplate(content string) (any, error) {
+	var parsed any
+	decoder := json.NewDecoder(strings.NewReader(strings.ReplaceAll(content, "NUM_ROUNDS", `"NUM_ROUNDS"`)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil {
+		return nil, err
+	}
+	return parsed, nil
 }
 
 func networkSettingsFromTemplate(content string) (NetworkSettings, error) {
