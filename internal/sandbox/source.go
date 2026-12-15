@@ -201,6 +201,7 @@ type ServiceChange struct {
 	source        ServiceSource
 	oldDefinition string
 	newDefinition string
+	imageReplaced bool
 }
 
 // PrepareService resolves and validates a service selection and verifies that
@@ -250,12 +251,44 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 	return nil, fmt.Errorf("unknown source service %q", service)
 }
 
+// Service returns the name of the service the change applies to.
+func (change *ServiceChange) Service() string {
+	return change.spec.name
+}
+
+// ChangesDefinition reports whether applying the change selects a different
+// image for the service than the one currently configured.
+func (change *ServiceChange) ChangesDefinition() bool {
+	return change.oldDefinition != change.newDefinition
+}
+
+// ImageReplaced reports whether the last BuildServiceChange replaced an
+// existing local image under the same tag, e.g. after a moving ref advanced.
+func (change *ServiceChange) ImageReplaced() bool {
+	return change.imageReplaced
+}
+
 // BuildServiceChange builds a source-based selection without saving it.
 func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
 	if change.source.Image != "" {
 		return nil
 	}
-	return buildServiceSource(change.spec, &change.source)
+	tag := change.source.image(change.spec.name)
+	before := localImageID(tag)
+	if err := buildServiceSource(change.spec, &change.source); err != nil {
+		return err
+	}
+	change.imageReplaced = before != "" && localImageID(tag) != before
+	return nil
+}
+
+// localImageID returns the ID of a local image, or "" if it does not exist.
+func localImageID(tag string) string {
+	result, err := proc.Run([]string{engine.Get(), "image", "inspect", tag, "--format", "{{.Id}}"}, proc.Options{})
+	if err != nil || result.ExitCode != 0 {
+		return ""
+	}
+	return strings.TrimSpace(result.Output)
 }
 
 // ApplyServiceChanges commits one or more prepared selections, updating the

@@ -123,7 +123,9 @@ func TestLocalnetNetworkSettingsDeclined(t *testing.T) {
 	env.WriteLatestCompose("sandbox_foo")
 	env.ConfirmAnswer = false
 	path := localnetConfigFile(env, `{"devMode":false,"vFuture":true}`)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "LocalNet configuration was not changed")
 	assertNetworkSettings(t, env, "sandbox_foo", true, false)
 	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_foo", "localnet-settings.json")); !os.IsNotExist(err) {
 		t.Error("declined settings were persisted")
