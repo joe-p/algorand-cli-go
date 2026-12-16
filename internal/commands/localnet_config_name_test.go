@@ -25,13 +25,10 @@ func TestLocalnetConfigName(t *testing.T) {
 		env := setupLocalnet(t)
 		env.MockNoRunningLocalnet()
 		env.MockHealthSuccess()
-		path := localnetConfigFile(env, `{"name":"from-config"}`)
+		path := localnetConfigFile(env, `{"name":"Invalid.Name"}`)
 		assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "from-flag", "--config", path), 0)
 		if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_from-flag")); err != nil {
 			t.Errorf("name flag directory wasn't created: %v", err)
-		}
-		if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_from-config")); !os.IsNotExist(err) {
-			t.Error("config name wasn't overridden by the name flag")
 		}
 	})
 
@@ -75,11 +72,11 @@ func TestLocalnetConfigRejectsInvalidName(t *testing.T) {
 
 func TestLocalnetNameFlagRejectsUnsafeName(t *testing.T) {
 	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.MockHealthSuccess()
+	env.MockRunningLocalnet("sandbox")
 	result := env.Invoke("", "localnet", "start", "--name", "../escape")
 	assertExitCode(t, result, 1)
 	assertContains(t, result.Output, "name")
+	assertRan(t, env, "docker compose stop", false)
 	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "escape")); !os.IsNotExist(err) {
 		t.Error("unsafe name created a directory outside the LocalNet config root")
 	}

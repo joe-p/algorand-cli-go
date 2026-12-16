@@ -104,49 +104,48 @@ func TestLocalnetAlgodSource(t *testing.T) {
 	}
 }
 
-func TestLocalnetAlgodSourceUpdatesKeepCustomConfiguration(t *testing.T) {
+func TestLocalnetAlgodSourcePartialUpdateAndUnchangedRerun(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	configPath := localnetConfigFile(env, `{"algodSource":{"repo":"https://example.com/fork.git","ref":"first"}}`)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", configPath), 0)
-	path := filepath.Join(env.SandboxDir("sandbox_source"), "docker-compose.yml")
-	env.WriteFile(path, env.ReadFile(path)+"\n# custom configuration\n")
 	configPath = localnetConfigFile(env, `{"algodSource":{"ref":"second"}}`)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", configPath), 0)
-	assertContains(t, env.ReadFile(path), "# custom configuration")
 	builds := sourceBuilds(env)
 	if len(builds) != 2 || !slices.Contains(builds[1].Command, "ALGOD_REF=second") || !slices.Contains(builds[1].Command, "ALGOD_REPO=https://example.com/fork.git") {
 		t.Fatalf("unexpected builds: %v", builds)
 	}
-	// An explicit repeat rebuilds a branch that moved.
+	// Re-running an unchanged config neither rebuilds nor prompts to recreate.
+	env.Proc.Calls = nil
+	env.ConfirmCalls = nil
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", configPath), 0)
-	if len(sourceBuilds(env)) != 2 {
-		t.Fatal("explicit config rebuilt an unchanged branch")
+	if len(sourceBuilds(env)) != 0 || len(env.ConfirmCalls) != 0 {
+		t.Fatalf("unchanged config rebuilt or prompted: builds=%v confirms=%v", sourceBuilds(env), env.ConfirmCalls)
 	}
-	moveRemoteRef(env)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", configPath, "--force"), 0)
-	if len(sourceBuilds(env)) != 3 {
-		t.Fatal("explicit config did not rebuild a moved branch")
-	}
+	assertRan(t, env, "docker compose down", false)
 }
 
-func TestLocalnetAlgodSourceBuildFailurePreservesConfiguration(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.MockHealthSuccess()
-	env.WriteLatestCompose("sandbox")
-	env.Proc.BadExit("docker build")
-	configPath := localnetConfigFile(env, `{"algodSource":{"ref":"missing"}}`)
-	result := env.Invoke("", "localnet", "start", "--config", configPath)
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "Failed to build algod from source")
-	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
-	if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox") {
-		t.Error("failed build modified compose configuration")
-	}
-	if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), "algod-source.json")); !os.IsNotExist(err) {
-		t.Error("failed build saved source configuration")
+func TestLocalnetSourceBuildFailurePreservesConfiguration(t *testing.T) {
+	for _, service := range []string{"algod", "indexer", "conduit"} {
+		t.Run(service, func(t *testing.T) {
+			env := setupLocalnet(t)
+			env.MockRunningLocalnet("sandbox_other")
+			env.WriteLatestCompose("sandbox")
+			env.Proc.BadExit("docker build")
+			configPath := localnetConfigFile(env, `{"`+service+`Source":{"ref":"missing"}}`)
+			result := env.Invoke("", "localnet", "start", "--config", configPath)
+			assertExitCode(t, result, 1)
+			assertContains(t, result.Output, "Failed to build "+service+" from source")
+			assertRan(t, env, "docker compose stop", false)
+			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
+			if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox") {
+				t.Error("failed build modified compose configuration")
+			}
+			if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), service+"-source.json")); !os.IsNotExist(err) {
+				t.Error("failed build saved source configuration")
+			}
+		})
 	}
 }
 
@@ -166,7 +165,6 @@ func TestLocalnetAlgodSourceReset(t *testing.T) {
 				}
 				assertExitCode(t, env.Invoke("", args...), 0)
 				env.MockRunningLocalnet(fullName)
-				moveRemoteRef(env)
 				args = []string{"localnet", "reset"}
 				if update {
 					args = append(args, "--update")
@@ -205,30 +203,14 @@ func TestLocalnetAlgodSourceRejectsInvalidSavedConfiguration(t *testing.T) {
 	for _, content := range []string{`{`, `{}`, `{"repo":"https://example.com/fork.git","ref":" "}`} {
 		t.Run(content, func(t *testing.T) {
 			env := setupLocalnet(t)
-			env.MockNoRunningLocalnet()
+			env.MockRunningLocalnet("sandbox_other")
 			env.WriteFile(filepath.Join(env.SandboxDir("sandbox"), "algod-source.json"), content)
-			assertExitCode(t, env.Invoke("", "localnet", "start"), 1)
+			result := env.Invoke("", "localnet", "start")
+			assertExitCode(t, result, 1)
+			assertContains(t, result.Output, "algod-source.json")
+			assertRan(t, env, "docker compose stop", false)
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 		})
-	}
-}
-
-func TestLocalnetAlgodSourceRejectsCustomizedImage(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.WriteLatestCompose("sandbox")
-	path := filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")
-	originalLine := "    image: " + sandbox.AlgorandImage
-	custom := strings.Replace(env.ReadFile(path), originalLine, "    image: custom:latest", 1)
-	// A commented-out original definition must not be mistaken for the active one.
-	custom += "#" + originalLine + "\n"
-	env.WriteFile(path, custom)
-	configPath := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
-	result := env.Invoke("", "localnet", "start", "--config", configPath)
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "algod image definition in")
-	if env.ReadFile(path) != custom || len(sourceBuilds(env)) != 0 {
-		t.Error("customized image was overwritten or a build was started")
 	}
 }
 
@@ -245,19 +227,16 @@ func TestLocalnetConfigRelativePath(t *testing.T) {
 
 func TestLocalnetConfigValidationBeforeChanges(t *testing.T) {
 	for _, content := range []string{
-		`{`, `null`, `[]`, `{}`, `{"algodSource":null}`, `{"algodSource":{}}`,
+		`{`, `null`, `[]`, `{}`, `{"algodSource":{}}`,
 		`{"algodSource":{"repo":""}}`, `{"algodSource":{"ref":" "}}`,
-		`{"algodSource":{"repo":"https://example.com/fork.git","ref":""}}`,
 		`{"algodSource":{"ref":123}}`, `{"algodSource":"master"}`,
 		`{"algod":{"ref":"master"}}`, `{"algod_source":{"ref":"master"}}`,
 		`{"indexer_source":{"ref":"main"}}`, `{"conduit_source":{"ref":"main"}}`,
-		`{"devMode":"false"}`, `{"devMode":0}`, `{"devMode":null}`,
-		`{"vFuture":"true"}`, `{"vFuture":1}`, `{"vFuture":null}`,
-		`{"algodSource":{"ref":"master"},"devMode":null}`,
+		`{"devMode":"false"}`, `{"devMode":0}`,
+		`{"vFuture":"true"}`, `{"vFuture":1}`,
 		`{"devMode":true,"vFuture":[]}`,
 		`{"algodSource":{"reff":"master"}}`, `{"algodSource":{"ref":"master"},"unknown":true}`,
 		`{"algodSource":{"ref":"master"}} {}`, `{"algodSource":{"ref":"master"}} trailing`,
-		`{"algodSource":null,"devMode":true}`, `{"algodSource":{"repo":null,"ref":"main"}}`, `{"algodSource":{"ref":null}}`,
 		`{"algodSource":{"ref":" main"}}`, `{"algodSource":{"ref":"feature\t/test"}}`, `{"algodSource":{"ref":"-bad"}}`,
 		`{"algodSource":{"repo":"https://example.com/fork.git\n"}}`,
 	} {
@@ -277,29 +256,6 @@ func TestLocalnetConfigValidationBeforeChanges(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLocalnetUnsafeNameDoesNotStopRunningLocalnet(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockRunningLocalnet("sandbox")
-	result := env.Invoke("", "localnet", "start", "--name", "../escape")
-	assertExitCode(t, result, 1)
-	if len(env.ConfirmCalls) != 0 {
-		t.Errorf("unexpected prompts: %v", env.ConfirmCalls)
-	}
-	assertRan(t, env, "docker compose stop", false)
-}
-
-func TestLocalnetInvalidSavedMetadataDoesNotStopRunningLocalnet(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockRunningLocalnet("sandbox")
-	env.WriteFile(filepath.Join(env.SandboxDir("sandbox_foo"), "algod-source.json"), "{")
-	result := env.Invoke("", "localnet", "start", "--name", "foo")
-	assertExitCode(t, result, 1)
-	if len(env.ConfirmCalls) != 0 {
-		t.Errorf("unexpected prompts: %v", env.ConfirmCalls)
-	}
-	assertRan(t, env, "docker compose stop", false)
 }
 
 func TestLocalnetConfigEngineSwitchRebuildsSources(t *testing.T) {
@@ -372,12 +328,14 @@ func TestLocalnetCorruptSavedMetadataDoesNotBlockStop(t *testing.T) {
 
 func TestLocalnetDeclinedNetworkChangeDoesNotApplySources(t *testing.T) {
 	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
+	env.MockRunningLocalnet("sandbox")
 	env.MockHealthSuccess()
 	env.WriteLatestCompose("sandbox_foo")
 	env.ConfirmAnswer = false
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"},"devMode":false}`)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 1)
+	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
+	assertExitCode(t, result, 1)
+	assertContains(t, result.Output, "LocalNet configuration was not changed")
 	if got := env.ReadFile(filepath.Join(env.AppConfigDir(), "sandbox_foo", "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox_foo") {
 		t.Error("declined network change modified Compose configuration")
 	}
@@ -387,66 +345,36 @@ func TestLocalnetDeclinedNetworkChangeDoesNotApplySources(t *testing.T) {
 	if len(sourceBuilds(env)) != 0 {
 		t.Error("declined network change built a source image")
 	}
+	assertRan(t, env, "docker compose stop", false)
 	assertRan(t, env, "docker compose down", false)
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 }
 
-func TestLocalnetConfigMissingFile(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockRunningLocalnet("sandbox")
-	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", filepath.Join(env.Root, "missing.json"))
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "cannot read LocalNet config")
-	assertRan(t, env, "docker compose stop", false)
-	if len(sourceBuilds(env)) != 0 {
-		t.Error("missing config triggered a build")
-	}
-}
-
-func TestLocalnetConfigRejectsBlankPath(t *testing.T) {
-	for _, value := range []string{"", "   "} {
-		t.Run(value, func(t *testing.T) {
+func TestLocalnetConfigMissingOrBlankPath(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{"", "must not be blank"},
+		{"   ", "must not be blank"},
+		{"missing.json", "cannot read LocalNet config"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
 			env := setupLocalnet(t)
-			result := env.Invoke("", "localnet", "start", "--config", value)
+			env.MockRunningLocalnet("sandbox")
+			arg := tc.value
+			if arg == "missing.json" {
+				arg = filepath.Join(env.Root, arg)
+			}
+			result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", arg)
 			assertExitCode(t, result, 1)
-			assertContains(t, result.Output, "must not be blank")
+			assertContains(t, result.Output, tc.want)
+			assertRan(t, env, "docker compose stop", false)
 			if len(sourceBuilds(env)) != 0 {
-				t.Error("blank option triggered a build")
+				t.Error("invalid config path triggered a build")
 			}
 		})
 	}
-}
-
-func TestLocalnetSourceBuildFailureDoesNotStopRunningLocalnet(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockRunningLocalnet("sandbox")
-	env.Proc.BadExit("docker build")
-	path := localnetConfigFile(env, `{"algodSource":{"ref":"missing"}}`)
-	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "Failed to build algod from source")
-	assertRan(t, env, "docker compose stop", false)
-	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "sandbox_foo")); !os.IsNotExist(err) {
-		t.Error("failed build created the LocalNet directory")
-	}
-}
-
-func TestLocalnetDeclinedResetDoesNotStopRunningLocalnet(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockRunningLocalnet("sandbox")
-	env.WriteLatestCompose("sandbox_foo")
-	env.ConfirmAnswer = false
-	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
-	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "LocalNet configuration was not changed")
-	if len(env.ConfirmCalls) != 1 || !strings.Contains(env.ConfirmCalls[0].Message, "algod source") {
-		t.Errorf("expected only the reset confirmation: %v", env.ConfirmCalls)
-	}
-	if len(sourceBuilds(env)) != 0 {
-		t.Error("declined reset built a source image")
-	}
-	assertRan(t, env, "docker compose stop", false)
 }
 
 func TestLocalnetSourceChangeRecreatesExistingNetwork(t *testing.T) {
@@ -483,30 +411,28 @@ func TestLocalnetSourceChangeRecreatesExistingNetwork(t *testing.T) {
 	}
 }
 
-func TestLocalnetOutdatedDefaultComposeSuggestsReset(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.WriteLatestCompose("sandbox")
-	path := filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")
-	env.WriteFile(path, strings.Replace(env.ReadFile(path), "    image: "+sandbox.AlgorandImage, "    image: algorand/algod:3.0.0", 1))
-	result := env.Invoke("", "localnet", "start", "--config", localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`))
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "run `algorand localnet reset` to regenerate")
-}
-
-func TestLocalnetUnavailableEngineDoesNotBuildSource(t *testing.T) {
+func TestLocalnetResetUpdateBuildFailureLeavesLocalnetRunning(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
-	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
-	env.Proc.BadExit("docker image inspect")
-	env.Proc.Set("docker image ls", []string{"Cannot connect to the Docker daemon"}, 1)
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	env.MockRunningLocalnet("sandbox_foo")
+	env.Proc.BadExit("docker build")
 	env.Proc.Calls = nil
-	result := env.Invoke("", "localnet", "start", "--name", "source")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 1)
+	assertRan(t, env, "docker compose down", false)
+}
+
+func TestLocalnetLegacyContainersRejectedBeforeSourceBuild(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockLegacyRunningLocalnet("sandbox")
+	path := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
+	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
 	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "is docker running?")
+	assertContains(t, result.Output, "Legacy algokit_sandbox* containers are running")
 	if builds := sourceBuilds(env); len(builds) != 0 {
-		t.Errorf("built with an unavailable engine: %v", builds)
+		t.Errorf("built before rejecting legacy containers: %v", builds)
 	}
 }

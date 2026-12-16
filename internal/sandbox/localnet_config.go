@@ -29,136 +29,56 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 	}
 	defer file.Close()
 
-	// Raw values distinguish omitted fields and objects from explicit nulls,
-	// blanks, and wrong JSON types.
-	type sourceConfig struct {
-		Repo  json.RawMessage `json:"repo"`
-		Ref   json.RawMessage `json:"ref"`
-		Image json.RawMessage `json:"image"`
-	}
-	var input struct {
-		Name    json.RawMessage `json:"name"`
-		Algod   json.RawMessage `json:"algodSource"`
-		Indexer json.RawMessage `json:"indexerSource"`
-		Conduit json.RawMessage `json:"conduitSource"`
-		DevMode json.RawMessage `json:"devMode"`
-		VFuture json.RawMessage `json:"vFuture"`
-	}
 	invalid := func(err error) (*LocalnetConfig, error) {
 		return nil, fmt.Errorf("invalid LocalNet config %q: %w", path, err)
 	}
+	var config LocalnetConfig
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
+	if err := decoder.Decode(&config); err != nil {
 		return invalid(err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return invalid(fmt.Errorf("expected a single JSON object"))
 	}
-	parseString := func(raw json.RawMessage, field string) (string, bool, error) {
-		if len(raw) == 0 {
-			return "", false, nil
-		}
-		if string(raw) == "null" {
-			return "", false, fmt.Errorf("%s must be a string", field)
-		}
-		var value string
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return "", false, fmt.Errorf("%s must be a string", field)
-		}
-		return value, true, nil
-	}
-	config := &LocalnetConfig{}
-	if len(input.Name) != 0 {
-		value, _, err := parseString(input.Name, "name")
-		if err != nil {
-			return invalid(err)
-		}
-		// The name's value is checked only when it is used (see
-		// ValidateLocalnetConfigName), since an explicit --name overrides it.
-		config.Name = &value
-	}
-	for _, field := range []struct {
-		name   string
-		value  json.RawMessage
-		target **bool
-	}{
-		{"devMode", input.DevMode, &config.DevMode},
-		{"vFuture", input.VFuture, &config.VFuture},
-	} {
-		if len(field.value) != 0 {
-			var value bool
-			if string(field.value) == "null" || json.Unmarshal(field.value, &value) != nil {
-				return invalid(fmt.Errorf("%s must be a boolean", field.name))
-			}
-			*field.target = &value
-		}
-	}
 	for _, service := range []struct {
 		name   string
-		value  json.RawMessage
-		target **ServiceSource
+		source *ServiceSource
 	}{
-		{"algodSource", input.Algod, &config.AlgodSource},
-		{"indexerSource", input.Indexer, &config.IndexerSource},
-		{"conduitSource", input.Conduit, &config.ConduitSource},
+		{"algodSource", config.AlgodSource},
+		{"indexerSource", config.IndexerSource},
+		{"conduitSource", config.ConduitSource},
 	} {
-		if len(service.value) == 0 {
+		if service.source == nil {
 			continue
 		}
-		if string(service.value) == "null" {
-			return invalid(fmt.Errorf("%s must be an object with repo, ref, or image", service.name))
-		}
-		var sourceInput sourceConfig
-		serviceDecoder := json.NewDecoder(strings.NewReader(string(service.value)))
-		serviceDecoder.DisallowUnknownFields()
-		if err := serviceDecoder.Decode(&sourceInput); err != nil {
-			return invalid(fmt.Errorf("%s must be an object with repo, ref, or image: %w", service.name, err))
-		}
-		repo, hasRepo, err := parseString(sourceInput.Repo, service.name+".repo")
-		if err != nil {
-			return invalid(err)
-		}
-		ref, hasRef, err := parseString(sourceInput.Ref, service.name+".ref")
-		if err != nil {
-			return invalid(err)
-		}
-		if len(sourceInput.Image) != 0 {
-			if hasRepo || hasRef {
+		if service.source.Image != "" {
+			if service.source.Repo != "" || service.source.Ref != "" {
 				return invalid(fmt.Errorf("%s.image cannot be combined with repo or ref", service.name))
 			}
-			image, _, err := parseString(sourceInput.Image, service.name+".image")
-			if err != nil {
-				return invalid(err)
-			}
-			if err := validateServiceImage(image); err != nil {
+			if err := validateServiceImage(service.source.Image); err != nil {
 				return invalid(fmt.Errorf("%s: %w", service.name, err))
 			}
-			*service.target = &ServiceSource{Image: image}
 			continue
 		}
-		if !hasRepo && !hasRef {
+		if service.source.Repo == "" && service.source.Ref == "" {
 			return invalid(fmt.Errorf("%s must contain repo or ref, or image", service.name))
 		}
-		source := &ServiceSource{}
-		if hasRepo {
-			if err := validateSourceText(service.name+".repo", repo); err != nil {
+		if service.source.Repo != "" {
+			if err := validateSourceText(service.name+".repo", service.source.Repo); err != nil {
 				return invalid(err)
 			}
-			source.Repo = repo
 		}
-		if hasRef {
-			if err := validateSourceText(service.name+".ref", ref); err != nil {
+		if service.source.Ref != "" {
+			if err := validateSourceText(service.name+".ref", service.source.Ref); err != nil {
 				return invalid(err)
 			}
-			source.Ref = ref
 		}
-		*service.target = source
 	}
 	if config.Name == nil && config.AlgodSource == nil && config.IndexerSource == nil && config.ConduitSource == nil && config.DevMode == nil && config.VFuture == nil {
 		return invalid(fmt.Errorf("config must contain name, algodSource, indexerSource, conduitSource, devMode, or vFuture"))
 	}
-	return config, nil
+	return &config, nil
 }
 
 // ValidateLocalnetConfigName checks the name from the LocalNet config at path

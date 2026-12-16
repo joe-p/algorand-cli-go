@@ -153,12 +153,10 @@ func runConfig(engineName string, force bool) error {
 		if err := sb.ValidateConfiguration(); err != nil {
 			return err
 		}
-		// Build any source images the new engine lacks before stopping LocalNet
-		// or saving the engine, so a failed build leaves LocalNet unchanged.
 		if err := sb.EnsureSourceImages(engineName); err != nil {
 			return err
 		}
-		if err := sb.DownOrFail(); err != nil {
+		if err := sb.Down(); err != nil {
 			return err
 		}
 		if err := engine.Save(engineName); err != nil {
@@ -185,8 +183,6 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		name = sandbox.BaseName
 		hasName = false
 	}
-	// Validate the target name, saved metadata, and selections before stopping
-	// any running LocalNet or creating a directory.
 	sb, err := sandbox.Open(name, configPath)
 	if err != nil {
 		return err
@@ -227,75 +223,44 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			settings.VFuture = localnetConfig.VFuture
 		}
 	}
+	if devOverride != nil {
+		settings.DevMode = devOverride
+	}
 	hasSettings := settings.DevMode != nil || settings.VFuture != nil
-	// Older LocalNets may have a compose file but no network template. Network
-	// settings are compared with and applied to the template, so ask for a
-	// reset (which regenerates it) rather than failing on a missing or malformed file.
-	templateFix := "run `algorand localnet reset` to regenerate its configuration"
-	if hasName {
-		templateFix = "restore the file, or delete the directory to recreate this LocalNet"
-	}
-	// A malformed template would otherwise surface as a bare JSON decode error.
-	templateErr := func(err error) error {
-		return clierr.New("Unable to use network template %s: %v; %s",
-			sb.AlgodNetworkTemplateFilePath(), err, templateFix)
-	}
-	if status != sandbox.Missing {
-		if err := sb.ValidateNetworkTemplate(); err != nil {
-			if status == sandbox.OutOfDate && !hasName {
-				localnetLogger.Warning("LocalNet definition is out of date; please run `algorand localnet reset`")
-			}
-			if errors.Is(err, os.ErrNotExist) {
-				if hasSettings {
-					return clierr.New("LocalNet in %s has no algod_network_template.json, which is needed to apply "+
-						"devMode/vFuture; %s", sb.Directory, templateFix)
-				}
-				return clierr.New("LocalNet in %s has no algod_network_template.json; %s", sb.Directory, templateFix)
-			}
-			return templateErr(err)
-		}
-	}
-	baseSettings := settings
-	if hasSettings {
-		// Explicit CLI dev flags override the JSON and saved settings. Without
-		// an explicit flag, the saved value must not be replaced by a default.
-		if devOverride != nil {
-			settings.DevMode = devOverride
-		}
-	}
 
-	// Changing genesis settings or the image of any service on an existing
-	// network leaves the remaining services out of sync with the chain, so the
-	// whole network has to be recreated. Ask before building or stopping anything.
 	var resetReasons []string
-	// devOnlyChange is set when the only settings change comes from an explicit
-	// --dev/--no-dev flag. Like a DevMode change without saved settings, it may
-	// be declined while still starting the existing network.
-	devOnlyChange := false
-	if status != sandbox.Missing {
-		if hasSettings {
-			settingsChanged, err := sb.NetworkSettingsChanged(settings)
-			if err != nil {
-				return templateErr(err)
-			}
-			baseChanged := settingsChanged
-			if settingsChanged && devOverride != nil {
-				if baseChanged, err = sb.NetworkSettingsChanged(baseSettings); err != nil {
-					return templateErr(err)
-				}
-			}
-			if baseChanged {
-				resetReasons = append(resetReasons, "devMode/vFuture")
-			} else if settingsChanged {
-				devOnlyChange = true
-			}
-		}
-		for _, change := range serviceChanges {
-			if change.ChangesDefinition() {
+	servicesChanged := false
+	for _, change := range serviceChanges {
+		if change.Changed() {
+			servicesChanged = true
+			if status != sandbox.Missing {
 				resetReasons = append(resetReasons, change.Service()+" source")
 			}
 		}
 	}
+	devOnlyChange := false
+	if status != sandbox.Missing {
+		if hasSettings {
+			settingsChanged, err := sb.NetworkSettingsChanged(settings)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if settingsChanged {
+				if localnetConfig != nil {
+					resetReasons = append(resetReasons, "devMode/vFuture")
+				} else {
+					devOnlyChange = true
+				}
+			}
+		} else {
+			currentDevMode, err := sb.IsAlgodDevMode()
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			devOnlyChange = err == nil && !currentDevMode
+		}
+	}
+
 	resetRequired := len(resetReasons) > 0
 	if resetRequired && !force {
 		confirmed, err := prompt.Confirm(fmt.Sprintf("Changing LocalNet %s requires recreating the network and clearing all chain state. Continue?",
@@ -307,30 +272,27 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			return clierr.New("LocalNet configuration was not changed")
 		}
 	}
-	if devOnlyChange {
-		restart := resetRequired || force
-		if !restart {
+	if devOnlyChange && !resetRequired {
+		desiredDevMode := true
+		if settings.DevMode != nil {
+			desiredDevMode = *settings.DevMode
+		}
+		restart := force && devOverride != nil
+		if !force {
 			restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
-				"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(*settings.DevMode)), true)
+				"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(desiredDevMode)), true)
 			if err != nil {
 				return err
 			}
 		}
-		// Declining still starts LocalNet, keeping the existing network.
 		resetRequired = restart
 	}
 
-	// Check for running (including legacy) LocalNets before any slow source
-	// build, so an error here doesn't come after minutes of building.
 	active, err := sandbox.FromEnvironment()
 	if err != nil {
 		return err
 	}
-	// Ask now, but only stop the other LocalNet once this one's configuration
-	// has been applied, so a failed build or invalid change leaves it running.
-	// Another LocalNet (including one with the same name in another config
-	// directory) uses the same ports, so it has to be stopped first.
-	stopActive := active != nil && !sandbox.SameDirectory(active.Directory, sb.Directory)
+	stopActive := active != nil && filepath.Clean(active.Directory) != filepath.Clean(sb.Directory)
 	if stopActive {
 		localnetLogger.Debug("LocalNet is already running.")
 		stop := force
@@ -345,8 +307,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 
-	// Build before stopping anything, so a failed build leaves any running
-	// LocalNet as it was. Builds get new tags rather than replacing images in use.
+	// Build before stopping anything, so a failed build leaves any running LocalNet as it was.
 	for _, change := range serviceChanges {
 		if err := sb.BuildServiceChange(change); err != nil {
 			return err
@@ -356,14 +317,13 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	if err := sb.EnsureDirectory(); err != nil {
 		return err
 	}
-
-	if status == sandbox.Missing {
-		// Save the selections first so the new compose file is written with them.
-		if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
-			return err
-		}
-		sb.CheckForNewImageVersions(check)
+	if err := sb.SaveServiceChanges(serviceChanges); err != nil {
+		return err
 	}
+	if hasSettings {
+		sb.Settings = settings
+	}
+	sb.CheckForNewImageVersions(check)
 	switch {
 	case status == sandbox.Missing:
 		localnetLogger.Debug("LocalNet compose file does not exist yet; writing it out for the first time")
@@ -384,68 +344,33 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		localnetLogger.Info("A named LocalNet is running, update checks are disabled. If you wish to synchronize " +
 			"with the latest version, run `algorand localnet reset --update`")
 	}
-	if status != sandbox.Missing {
-		if err := sb.ApplyServiceChanges(serviceChanges); err != nil {
+	if status != sandbox.Missing && servicesChanged {
+		if err := sb.UpdateComposeFile(); err != nil {
 			return err
 		}
-		// Check after the selections are saved, so only services still using
-		// the published default images are checked.
-		sb.CheckForNewImageVersions(check)
 	}
 
 	if hasSettings {
 		if err := sb.SetNetworkSettings(settings); err != nil {
-			return templateErr(err)
-		}
-		if devOnlyChange && !resetRequired {
-			localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(*settings.DevMode)))
+			return err
 		}
 	} else {
-		devMode := true
-		if devOverride != nil {
-			devMode = *devOverride
-		}
 		currentDevMode, err := sb.IsAlgodDevMode()
 		if err != nil {
 			return err
 		}
-		if devOverride != nil {
-			// An explicit flag is saved like devMode from a config file, so it
-			// survives configuration regeneration whether or not other network
-			// settings were saved before.
-			if err := sb.SetNetworkSettings(sandbox.NetworkSettings{DevMode: devOverride}); err != nil {
+		if !currentDevMode {
+			if err := sb.SetAlgodDevMode(true); err != nil {
 				return err
 			}
 		}
-		if currentDevMode != devMode {
-			if devOverride == nil {
-				if err := sb.SetAlgodDevMode(devMode); err != nil {
-					return err
-				}
-			}
-			// A new network starts with the flag already set; there is nothing to restart.
-			if status != sandbox.Missing {
-				localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(devMode)))
-			}
-			if !resetRequired && status != sandbox.Missing {
-				// --force skips the prompt, but only an explicit --dev/--no-dev
-				// approves recreating the network; the implied default must
-				// not wipe chain state unasked.
-				restart := force && devOverride != nil
-				if !force {
-					restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
-						"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(devMode)), true)
-					if err != nil {
-						return err
-					}
-				}
-				if !restart && force {
-					localnetLogger.Info(fmt.Sprintf("Not restarting LocalNet; the next `algorand localnet reset` will apply 'DevMode' flag set to '%s'", boolLabel(devMode)))
-				}
-				// Declining still starts LocalNet, keeping the existing network.
-				resetRequired = restart
-			}
+	}
+	if devOnlyChange {
+		desiredDevMode := true
+		if settings.DevMode != nil {
+			desiredDevMode = *settings.DevMode
 		}
+		localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(desiredDevMode)))
 	}
 
 	if stopActive {
@@ -454,17 +379,11 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 	if resetRequired && status != sandbox.Missing {
-		if err := sb.DownOrFail(); err != nil {
+		if err := sb.Down(); err != nil {
 			return err
 		}
 	}
-	// A failure from here on can leave the network partially started with the
-	// new configuration; `algorand localnet reset` recovers it.
-	if err := sb.Up(); err != nil {
-		return err
-	}
-	sb.RemoveReplacedImages(serviceChanges)
-	return nil
+	return sb.Up()
 }
 
 func runStop(legacy bool) error {
@@ -501,17 +420,13 @@ func runReset(update bool, configPath string, check bool) error {
 	if err != nil {
 		return err
 	}
-	var sourceChanges []*sandbox.ServiceChange
 	switch {
 	case status == sandbox.Missing:
 		localnetLogger.Debug("Existing LocalNet not found; creating from scratch...")
 		if update {
-			if sourceChanges, err = buildSourceUpdates(sb); err != nil {
+			if err := sb.RebuildSources(); err != nil {
 				return err
 			}
-		}
-		if err := sb.SaveServiceChanges(sourceChanges); err != nil {
-			return err
 		}
 		if err := sb.WriteComposeFile(); err != nil {
 			return err
@@ -524,26 +439,14 @@ func runReset(update bool, configPath string, check bool) error {
 	case sb.Name == sandbox.BaseName:
 		if update {
 			// Build before stopping LocalNet so a failed build leaves it running.
-			if sourceChanges, err = buildSourceUpdates(sb); err != nil {
+			if err := sb.RebuildSources(); err != nil {
 				return err
 			}
 		}
-		// Also rewrite a compose file that still uses the project name from
-		// before names were hashed by directory. When it will be rewritten,
-		// failing to remove the old containers is fatal: a new project name
-		// could otherwise leave the old project's containers behind.
-		rewriteCompose := status != sandbox.UpToDate || !sb.HasCurrentProjectName() || len(sourceChanges) > 0
-		down := sb.Down
-		if rewriteCompose {
-			down = sb.DownOrFail
-		}
-		if err := down(); err != nil {
+		if err := sb.Down(); err != nil {
 			return err
 		}
-		if err := sb.SaveServiceChanges(sourceChanges); err != nil {
-			return err
-		}
-		if rewriteCompose {
+		if status != sandbox.UpToDate {
 			localnetLogger.Info("Syncing LocalNet configuration")
 			if err := sb.WriteComposeFile(); err != nil {
 				return err
@@ -566,13 +469,10 @@ func runReset(update bool, configPath string, check bool) error {
 		if !confirmed {
 			return clierr.New("LocalNet configuration has not been reset")
 		}
-		if sourceChanges, err = buildSourceUpdates(sb); err != nil {
+		if err := sb.RebuildSources(); err != nil {
 			return err
 		}
-		if err := sb.DownOrFail(); err != nil {
-			return err
-		}
-		if err := sb.SaveServiceChanges(sourceChanges); err != nil {
+		if err := sb.Down(); err != nil {
 			return err
 		}
 		if err := sb.WriteComposeFile(); err != nil {
@@ -586,27 +486,7 @@ func runReset(update bool, configPath string, check bool) error {
 			return err
 		}
 	}
-	if err := sb.Up(); err != nil {
-		return err
-	}
-	sb.RemoveReplacedImages(sourceChanges)
-	return nil
-}
-
-// buildSourceUpdates resolves saved source refs again and builds those that
-// moved, returning the changes still to be saved.
-func buildSourceUpdates(sb *sandbox.ComposeSandbox) ([]*sandbox.ServiceChange, error) {
-	var changes []*sandbox.ServiceChange
-	for _, change := range sb.RefreshSources() {
-		if !change.ChangesDefinition() {
-			continue
-		}
-		if err := sb.BuildServiceChange(change); err != nil {
-			return nil, err
-		}
-		changes = append(changes, change)
-	}
-	return changes, nil
+	return sb.Up()
 }
 
 func runStatus(check bool) error {

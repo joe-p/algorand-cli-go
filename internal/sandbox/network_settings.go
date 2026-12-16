@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 )
 
@@ -38,15 +36,16 @@ func (s *ComposeSandbox) loadNetworkSettings() error {
 	return nil
 }
 
-// networkTemplateWithSettings applies settings to a network template. saved are
-// the settings previously applied by this CLI, used to tell a future protocol
-// enabled through vFuture apart from one pinned by hand.
-func networkTemplateWithSettings(content string, settings, saved NetworkSettings) (string, error) {
+// networkTemplateWithSettings applies settings to a network template.
+func networkTemplateWithSettings(content string, settings NetworkSettings) (string, error) {
 	if settings.DevMode != nil {
-		if !devModePattern.MatchString(content) {
+		match := devModePattern.FindStringSubmatch(content)
+		if match == nil {
 			return "", fmt.Errorf("network template is missing Genesis.DevMode")
 		}
-		content = devModePattern.ReplaceAllLiteralString(content, fmt.Sprintf(`"DevMode": %t`, *settings.DevMode))
+		if (match[1] == "true") != *settings.DevMode {
+			content = devModePattern.ReplaceAllLiteralString(content, fmt.Sprintf(`"DevMode": %t`, *settings.DevMode))
+		}
 	}
 	if settings.VFuture == nil {
 		return content, nil
@@ -63,15 +62,14 @@ func networkTemplateWithSettings(content string, settings, saved NetworkSettings
 	if !ok {
 		return "", fmt.Errorf("network template is missing Genesis")
 	}
-	protocol, exists := genesis["ConsensusProtocol"]
+	protocol := genesis["ConsensusProtocol"]
 	if *settings.VFuture {
 		if protocol == "future" {
 			return content, nil
 		}
 		genesis["ConsensusProtocol"] = "future"
 	} else {
-		// Only undo vFuture; a protocol pinned by hand is not ours to remove.
-		if !exists || protocol != "future" || saved.VFuture == nil || !*saved.VFuture {
+		if protocol != "future" {
 			return content, nil
 		}
 		delete(genesis, "ConsensusProtocol")
@@ -83,89 +81,37 @@ func networkTemplateWithSettings(content string, settings, saved NetworkSettings
 	return strings.ReplaceAll(string(data), `"`+roundsPlaceholder+`"`, "NUM_ROUNDS") + "\n", nil
 }
 
-// NetworkSettingsChanged checks whether applying settings changes genesis.
-// Templates are compared by value, so formatting differences don't count.
+// NetworkSettingsChanged reports whether applying settings changes the network template.
 func (s *ComposeSandbox) NetworkSettingsChanged(settings NetworkSettings) (bool, error) {
 	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
 	if err != nil {
 		return false, err
 	}
-	updated, err := networkTemplateWithSettings(string(content), settings, s.Settings)
-	if err != nil || updated == string(content) {
-		return false, err
-	}
-	before, err := decodeNetworkTemplate(string(content))
-	if err != nil {
-		return false, err
-	}
-	after, err := decodeNetworkTemplate(updated)
-	if err != nil {
-		return false, err
-	}
-	return !reflect.DeepEqual(before, after), nil
+	updated, err := networkTemplateWithSettings(string(content), settings)
+	return updated != string(content), err
 }
 
-// decodeNetworkTemplate parses a network template, keeping numbers as written.
-func decodeNetworkTemplate(content string) (any, error) {
-	var parsed any
-	decoder := json.NewDecoder(strings.NewReader(strings.ReplaceAll(content, "NUM_ROUNDS", `"NUM_ROUNDS"`)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&parsed); err != nil {
-		return nil, err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("network template must contain a single JSON object")
-	}
-	return parsed, nil
-}
-
-// effectiveNetworkSettings returns the toggles to save after applying settings,
-// so regenerated templates keep them. DevMode is always explicit in the template.
-// An unset vFuture keeps the previously saved value rather than being inferred
-// from the template: a future protocol pinned by hand must not be recorded as
-// vFuture, or a later vFuture=false would remove it.
-func effectiveNetworkSettings(content string, settings, saved NetworkSettings) (NetworkSettings, error) {
-	match := devModePattern.FindStringSubmatch(content)
-	if match == nil {
-		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis.DevMode")
-	}
-	devMode := match[1] == "true"
-	vFuture := settings.VFuture
-	if vFuture == nil {
-		vFuture = saved.VFuture
-	}
-	return NetworkSettings{DevMode: &devMode, VFuture: vFuture}, nil
-}
-
-// SetNetworkSettings updates the network template and saves the effective
-// toggles (see effectiveNetworkSettings) so starts and regenerated
-// configurations retain omitted settings too.
+// SetNetworkSettings updates the network template and persists settings so
+// subsequent starts and regenerated configurations retain them.
 func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
 	if err != nil {
 		return err
 	}
-	updated, err := networkTemplateWithSettings(string(content), settings, s.Settings)
+	updated, err := networkTemplateWithSettings(string(content), settings)
 	if err != nil {
 		return err
 	}
-	effective, err := effectiveNetworkSettings(updated, settings, s.Settings)
+	if err := os.WriteFile(s.AlgodNetworkTemplateFilePath(), []byte(updated), 0o644); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(effective, "", "  ")
-	if err != nil {
+	if err := os.WriteFile(s.networkSettingsPath(), append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	// Write both files atomically and restore the template if saving the
-	// settings fails, so the template and saved settings never disagree.
-	if err := writeFileAtomic(s.AlgodNetworkTemplateFilePath(), []byte(updated), 0o644); err != nil {
-		return err
-	}
-	if err := writeFileAtomic(s.networkSettingsPath(), append(data, '\n'), 0o600); err != nil {
-		_ = writeFileAtomic(s.AlgodNetworkTemplateFilePath(), content, 0o644)
-		return err
-	}
-	s.Settings = effective
+	s.Settings = settings
 	return nil
 }

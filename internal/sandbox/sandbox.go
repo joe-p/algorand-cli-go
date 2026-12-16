@@ -3,8 +3,6 @@
 package sandbox
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,7 +123,6 @@ func (s ServiceInfo) str(key string) string {
 
 func (s ServiceInfo) Service() string { return s.str("Service") }
 func (s ServiceInfo) State() string   { return s.str("State") }
-func (s ServiceInfo) Name() string    { return s.str("Name") }
 
 // ComposeSandbox is a LocalNet docker compose project in a directory.
 type ComposeSandbox struct {
@@ -217,96 +214,17 @@ func (s *ComposeSandbox) AlgodNetworkTemplateFilePath() string {
 	return filepath.Join(s.Directory, "algod_network_template.json")
 }
 
-// ProjectName returns the Compose project name, which also prefixes container
-// names. LocalNets in the default config directory keep the Python CLI's names.
-// Others get a hash of their directory, so LocalNets with the same name in
-// different directories don't share a project or containers.
-//
-// An existing compose file's declared name wins, so a LocalNet created before
-// the directory hash was added (or still running under its old name) keeps
-// working until its configuration is regenerated.
-func (s *ComposeSandbox) ProjectName() string {
-	if name := s.declaredProjectName(); name != "" {
-		return name
-	}
-	return s.defaultProjectName()
-}
-
-// HasCurrentProjectName reports whether the compose file (if any) uses the
-// project name this CLI would write, rather than one from before names were
-// hashed by directory.
-func (s *ComposeSandbox) HasCurrentProjectName() bool {
-	return s.ProjectName() == s.defaultProjectName()
-}
-
-// legacyProjectName is the project name used before names were hashed by directory.
-func (s *ComposeSandbox) legacyProjectName() string {
-	return "algorand_" + s.Name
-}
-
-func (s *ComposeSandbox) defaultProjectName() string {
-	name := s.legacyProjectName()
-	if SameDirectory(filepath.Dir(s.Directory), conf.AppConfigDir()) {
-		return name
-	}
-	sum := sha256.Sum256([]byte(resolveDirectory(s.Directory)))
-	return name + "_" + hex.EncodeToString(sum[:4])
-}
-
-var composeNameLinePattern = regexp.MustCompile(`(?m)^name:[ \t]*([^\r\n]*)$`)
-
-// parseComposeName extracts a top-level YAML `name:` value, accepting unquoted,
-// double-quoted, and single-quoted scalars, with an optional trailing comment.
-func parseComposeName(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" || strings.HasPrefix(value, "#") {
-		return ""
-	}
-	if value[0] == '"' || value[0] == '\'' {
-		quote := value[0]
-		for i := 1; i < len(value); i++ {
-			if quote == '"' && value[i] == '\\' {
-				i++
-				continue
-			}
-			if value[i] == quote {
-				rest := strings.TrimSpace(value[i+1:])
-				if rest != "" && !strings.HasPrefix(rest, "#") {
-					return ""
-				}
-				return value[1:i]
-			}
-		}
-		return ""
-	}
-	if end := strings.IndexAny(value, " \t#"); end >= 0 {
-		value = value[:end]
-	}
-	return value
-}
-
-// declaredProjectName returns the top-level name in the existing compose file, if any.
-func (s *ComposeSandbox) declaredProjectName() string {
-	content, err := os.ReadFile(s.ComposeFilePath())
-	if err != nil {
-		return ""
-	}
-	if match := composeNameLinePattern.FindSubmatch(content); match != nil {
-		return parseComposeName(string(match[1]))
-	}
-	return ""
-}
-
 func (s *ComposeSandbox) latestYAML() string {
-	return s.yamlWithProjectName(s.defaultProjectName())
-}
-
-func (s *ComposeSandbox) yamlWithProjectName(projectName string) string {
-	compose := DockerComposeYAML(projectName)
+	compose := DockerComposeYAML("algorand_" + s.Name)
 	for _, spec := range s.sourceSpecs() {
 		compose = strings.Replace(compose, "    image: "+spec.image, spec.imageDefinition(), 1)
 	}
 	return compose
+}
+
+// UpdateComposeFile rewrites docker-compose.yml with the current service selections.
+func (s *ComposeSandbox) UpdateComposeFile() error {
+	return os.WriteFile(s.ComposeFilePath(), []byte(s.latestYAML()), 0o644)
 }
 
 func runningComposeProjects(filter string, excludeFromConsole bool) []map[string]any {
@@ -434,22 +352,6 @@ func parseNetworkTemplate(content string) (map[string]any, error) {
 	return parsed, nil
 }
 
-// ValidateNetworkTemplate reports whether the algod network template is readable and valid JSON.
-func (s *ComposeSandbox) ValidateNetworkTemplate() error {
-	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
-	if err != nil {
-		return err
-	}
-	parsed, err := decodeNetworkTemplate(string(content))
-	if err != nil {
-		return err
-	}
-	if _, ok := parsed.(map[string]any); !ok {
-		return errors.New("network template must be a JSON object")
-	}
-	return nil
-}
-
 // ComposeFileStatus reports whether the LocalNet definition on disk is missing, or matches the latest definition.
 func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 	var contents [3]string
@@ -473,7 +375,7 @@ func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 		// If config files are corrupted or malformed, treat as out of date
 		return OutOfDate, nil
 	}
-	expected, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings, s.Settings)
+	expected, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings)
 	if err != nil {
 		return OutOfDate, err
 	}
@@ -481,11 +383,7 @@ func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 	if err != nil {
 		return OutOfDate, err
 	}
-	// A compose file written before project names were hashed by directory is
-	// still current; treating it as stale would force a reset (and lose chain
-	// state) just to rename the project.
-	composeCurrent := contents[0] == s.latestYAML() || contents[0] == s.yamlWithProjectName(s.legacyProjectName())
-	if composeCurrent && contents[1] == ConfigJSON() && reflect.DeepEqual(current, latest) {
+	if contents[0] == s.latestYAML() && contents[1] == ConfigJSON() && reflect.DeepEqual(current, latest) {
 		return UpToDate, nil
 	}
 	return OutOfDate, nil
@@ -493,7 +391,7 @@ func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 
 // WriteComposeFile writes out the latest LocalNet definition.
 func (s *ComposeSandbox) WriteComposeFile() error {
-	networkTemplate, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings, s.Settings)
+	networkTemplate, err := networkTemplateWithSettings(AlgodNetworkTemplate(), s.Settings)
 	if err != nil {
 		return err
 	}
@@ -561,20 +459,10 @@ func (s *ComposeSandbox) Stop() error {
 	return nil
 }
 
-// Down removes LocalNet's containers. Like the Python CLI, a failing
-// `compose down` is ignored; use DownOrFail where a failure must stop the caller.
+// Down removes LocalNet's containers.
 func (s *ComposeSandbox) Down() error {
 	logger.Info("Cleaning up the running Algorand LocalNet...")
 	_, err := s.runComposeCommand("down", log.Debug, "")
-	return err
-}
-
-// DownOrFail removes LocalNet's containers and returns an error if `compose
-// down` fails, so callers stop instead of recreating the network
-// from changed images or configuration.
-func (s *ComposeSandbox) DownOrFail() error {
-	logger.Info("Cleaning up the running Algorand LocalNet...")
-	_, err := s.runComposeCommand("down", log.Debug, "Failed to remove the existing LocalNet containers")
 	return err
 }
 
@@ -583,48 +471,24 @@ func (s *ComposeSandbox) Pull() error {
 	logger.Info("Fetching any container updates from DockerHub...")
 	services := ""
 	if s.HasSourceBuilds() {
-		// Source images are built separately (BuildServiceChange), before
-		// LocalNet is stopped. Locally built images can't be pulled; pull every other service,
-		// including any added to the compose file by hand.
-		// Parse stdout only: engines such as Podman print notices on stderr.
-		result, err := proc.Run([]string{engine.Get(), "compose", "config", "--services"}, proc.Options{
-			Dir: s.Directory, StdoutOnly: true, BadReturnCodeErrorMessage: "Failed to list LocalNet services",
-		})
-		if err != nil {
-			return err
-		}
 		local := map[string]bool{}
 		for _, spec := range s.sourceSpecs() {
 			local[spec.name] = spec.buildsImage()
 		}
-		for _, name := range splitLines(result.Output) {
-			if name = strings.TrimSpace(name); name != "" && !local[name] {
+		for _, name := range []string{"algod", "conduit", "indexer-db", "indexer"} {
+			if !local[name] {
 				services += " " + name
 			}
-		}
-		if services == "" {
-			return nil
 		}
 	}
 	if _, err := s.runComposeCommand("pull --ignore-pull-failures --quiet"+services, log.Info, ""); err != nil {
 		return err
 	}
-	// Only the default images that were pulled are now known to be current.
 	if s.IndexerSource != nil && s.Source != nil {
-		// Neither default image was pulled. Rewriting the cache would make the
-		// older check time read back as the file's (new) modification time.
 		return nil
 	}
-	state, _ := getImageVersionCache()
-	now := time.Now()
-	if s.IndexerSource == nil {
-		state.IndexerOutdated, state.IndexerCheckedAt = false, now
-	}
-	if s.Source == nil {
-		state.AlgodOutdated, state.AlgodCheckedAt = false, now
-	}
 	logger.Debug("Image version cache reset")
-	updateImageVersionCache(state)
+	updateImageVersionCache(imageVersionCache{})
 	return nil
 }
 
@@ -727,41 +591,25 @@ func IsImageUpToDate(imageName string) bool {
 // CheckForNewImageVersions warns if newer LocalNet images are available, checking Docker Hub at most once a week
 // unless force is set.
 func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
-	// Only default images are checked; custom source/image selections are not
-	// published under the default names.
 	checkAlgod, checkIndexer := s.Source == nil, s.IndexerSource == nil
 	if !checkAlgod && !checkIndexer {
 		return
 	}
-	state, cached := getImageVersionCache()
-	now := time.Now()
-	// Each image has its own check time, because the cache is shared by every
-	// LocalNet and some of them skip one image.
-	dueIndexer := checkIndexer && (force || imageCheckDue(state.IndexerCheckedAt, now))
-	dueAlgod := checkAlgod && (force || imageCheckDue(state.AlgodCheckedAt, now))
-	if !force && cached {
-		if dueIndexer || dueAlgod {
-			logger.Debug("Image version cache expired, will check for updates")
-		} else {
-			lastChecked := state.IndexerCheckedAt
-			if !checkIndexer || (checkAlgod && state.AlgodCheckedAt.Before(lastChecked)) {
-				lastChecked = state.AlgodCheckedAt
-			}
-			logger.Debug(fmt.Sprintf("Skipping image version check, last checked %.1fh ago", now.Sub(lastChecked).Hours()))
+	var state imageVersionCache
+	if force || shouldCheckImageVersions() {
+		if checkIndexer {
+			state.IndexerOutdated = !IsImageUpToDate(IndexerImage)
 		}
-	}
-	if dueIndexer {
-		state.IndexerOutdated = !IsImageUpToDate(IndexerImage)
-		state.IndexerCheckedAt = now
-	}
-	if dueAlgod {
-		state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
-		state.AlgodCheckedAt = now
-	}
-	if dueIndexer || dueAlgod {
+		if checkAlgod {
+			state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
+		}
 		updateImageVersionCache(state)
-	} else if !cached {
-		return
+	} else {
+		cached, ok := getImageVersionCache()
+		if !ok {
+			return
+		}
+		state = cached
 	}
 	if checkIndexer && state.IndexerOutdated {
 		logger.Warning("indexer has a new version available, run `algorand localnet reset --update` to get the latest version")
@@ -774,48 +622,22 @@ func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
 type imageVersionCache struct {
 	IndexerOutdated bool
 	AlgodOutdated   bool
-	// When each image was last checked; zero means never.
-	IndexerCheckedAt time.Time
-	AlgodCheckedAt   time.Time
 }
 
 func imageVersionCachePath() string {
 	return filepath.Join(conf.AppStateDir(), "last-localnet-version-check")
 }
 
-// getImageVersionCache reads the cache. The file's modification time is the
-// last check of both images unless a per-image check time overrides it (written
-// after a check that skipped an image).
 func getImageVersionCache() (imageVersionCache, bool) {
-	path := imageVersionCachePath()
-	content, err := os.ReadFile(path)
+	content, err := os.ReadFile(imageVersionCachePath())
 	if err != nil {
-		logger.Debug(path + " inaccessible, will check for image updates")
 		return imageVersionCache{}, false
 	}
 	var data map[string]any
 	if err := json.Unmarshal(content, &data); err != nil {
 		return imageVersionCache{}, false
 	}
-	var modTime time.Time
-	if info, err := os.Stat(path); err == nil {
-		modTime = info.ModTime()
-	}
-	checkedAt := func(key string) time.Time {
-		if seconds, ok := data[key].(float64); ok {
-			if seconds <= 0 {
-				return time.Time{}
-			}
-			return time.Unix(int64(seconds), 0)
-		}
-		return modTime
-	}
-	return imageVersionCache{
-		IndexerOutdated:  truthy(data["indexer_outdated"]),
-		AlgodOutdated:    truthy(data["algod_outdated"]),
-		IndexerCheckedAt: checkedAt("indexer_checked_at"),
-		AlgodCheckedAt:   checkedAt("algod_checked_at"),
-	}, true
+	return imageVersionCache{IndexerOutdated: truthy(data["indexer_outdated"]), AlgodOutdated: truthy(data["algod_outdated"])}, true
 }
 
 // truthy mirrors Python's truthiness for decoded JSON values.
@@ -837,33 +659,25 @@ func truthy(value any) bool {
 	return true
 }
 
-func imageCheckDue(checkedAt, now time.Time) bool {
-	return checkedAt.IsZero() || now.Sub(checkedAt) > ImageVersionCheckInterval
+func shouldCheckImageVersions() bool {
+	cachePath := imageVersionCachePath()
+	info, err := os.Stat(cachePath)
+	if err != nil {
+		logger.Debug(cachePath + " inaccessible, will check for image updates")
+		return true
+	}
+	elapsed := time.Since(info.ModTime())
+	if elapsed > ImageVersionCheckInterval {
+		logger.Debug("Image version cache expired, will check for updates")
+		return true
+	}
+	logger.Debug(fmt.Sprintf("Skipping image version check, last checked %.1fh ago", elapsed.Hours()))
+	return false
 }
 
-// updateImageVersionCache writes the cache, setting its modification time to
-// now. An image last checked at another time keeps that time in the file, so
-// a check that skipped it doesn't make its old result look fresh.
 func updateImageVersionCache(state imageVersionCache) {
 	// formatted like Python's json.dumps
-	content := fmt.Sprintf(`{"indexer_outdated": %t, "algod_outdated": %t`, state.IndexerOutdated, state.AlgodOutdated)
-	newest := state.IndexerCheckedAt
-	if state.AlgodCheckedAt.After(newest) {
-		newest = state.AlgodCheckedAt
-	}
-	for _, image := range []struct {
-		key       string
-		checkedAt time.Time
-	}{{"indexer_checked_at", state.IndexerCheckedAt}, {"algod_checked_at", state.AlgodCheckedAt}} {
-		if !image.checkedAt.Equal(newest) {
-			seconds := int64(0)
-			if !image.checkedAt.IsZero() {
-				seconds = image.checkedAt.Unix()
-			}
-			content += fmt.Sprintf(`, "%s": %d`, image.key, seconds)
-		}
-	}
-	content += "}"
+	content := fmt.Sprintf(`{"indexer_outdated": %t, "algod_outdated": %t}`, state.IndexerOutdated, state.AlgodOutdated)
 	if err := os.WriteFile(imageVersionCachePath(), []byte(content), 0o644); err != nil {
 		logger.Debug("Failed to update image version cache: " + err.Error())
 	}

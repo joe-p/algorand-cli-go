@@ -76,9 +76,9 @@ configuration and survive subsequent starts and resets, including configuration 
 `--no-dev` overrides JSON/saved `devMode` and is saved the same way. Changing an existing network's toggles prompts before recreating it and
 **clearing all chain state**; `--force` skips this confirmation. A new network needs no confirmation. `--force` also skips the prompt to stop a different running LocalNet.
 
-Unknown fields, invalid booleans (including `null`), `null` source objects or values, and invalid JSON are rejected
-before changing LocalNet. Relative configuration paths resolve from the current working directory; `--config-dir`
-separately controls where LocalNet state is stored. At least one setting must be provided.
+Unknown fields, invalid types, and invalid JSON are rejected before changing LocalNet. Relative configuration paths
+resolve from the current working directory; `--config-dir` separately controls where LocalNet state is stored. At least
+one setting must be provided.
 
 ### Using prebuilt images
 
@@ -145,36 +145,33 @@ source fields are rejected. Conduit builds must register the `localnet_algod` im
 configuration; plain `algorand/conduit` does not include it. The build validates this importer and fails with a
 diagnostic if it is missing.
 
-Including a repo/ref selection in `--config` builds that service's image before starting LocalNet. Omitted services and
-toggle-only configurations reuse their existing images. Builds run entirely in the configured container engine,
-using embedded Dockerfiles and the selected checkouts' Go toolchain versions and runtime scripts. No host Go
-installation is needed. Each build gets its own image tag, keyed by the commit the ref resolved to, so a build never
-replaces an image a running network uses. Host Git is optional: when it's available, `localnet start --config` and
-`localnet reset --update` use `git ls-remote` to notice that a branch has moved and build its tip; an unchanged ref
-reuses the existing image. Without host Git, `localnet start --config` keeps the existing build of an unchanged
-selection and `localnet reset --update` always rebuilds. Repositories must be accessible from inside the build without host credentials;
-private-repository authentication is not currently configured. Only build repositories you trust: their build
-scripts run inside the container build.
+Including a repo/ref selection in `--config` builds that service's image if it is not already present locally, before
+starting LocalNet. Omitted services and toggle-only configurations reuse their existing images. Builds run entirely in
+the configured container engine, using embedded Dockerfiles and the selected checkouts' Go toolchain versions and
+runtime scripts. No host Go or Git installation is needed. Repositories must be accessible from inside the build without
+host credentials; private-repository authentication is not currently configured. Only build repositories you trust:
+their build scripts run inside the container build.
 
 Effective image/source selections are saved in `algod-source.json`, `indexer-source.json`, and `conduit-source.json` in
-the LocalNet configuration directory. Starting again without `--config` reuses these images and does not
-need the original JSON file:
+the LocalNet configuration directory. Starting again without `--config` reuses these images and does not need the
+original JSON file:
 
 ```sh
 algorand localnet start --name foo
 
-# Apply the file's current settings, building a branch that has moved (requires host Git to detect it):
-algorand localnet start --name foo --config config.json
+# Rebuild saved source images (e.g., to pick up new commits on a branch) and pull other services:
+algorand localnet reset --update
 ```
 
-Ordinary `localnet reset` reuses the images; `localnet reset --update` rebuilds saved source refs that have moved and
-pulls only the other service images. Images a rebuild replaces are removed once the network is running again. A reset destroys chain state. As before, `reset --update` on a named instance prompts before
-replacing its Compose configuration, but keeps the saved source selection and network toggles. Published-image version checks skip
-services with a custom source or image, and pulls never overwrite source-built service images. If a saved source image
-is missing locally, for example after switching container engines, `localnet start` rebuilds it automatically.
+Ordinary `localnet reset` reuses the built images; `localnet reset --update` rebuilds saved source images and pulls
+only the other service images. A reset destroys chain state. As before, `reset --update` on a named instance prompts
+before replacing its Compose configuration, while keeping the saved source selections and network toggles.
+Published-image version checks skip services with a custom source or image, and pulls never overwrite source-built
+service images. If a saved source image is missing locally, for example after switching container engines, `localnet
+start` rebuilds it automatically.
 
-Changing a service's source or image on an existing LocalNet, including a source branch that has moved, recreates the
-whole network and clears chain state, after confirmation (skipped with `--force`). Builds and validation happen before
+Changing a service's source or image on an existing LocalNet regenerates `docker-compose.yml` and recreates the whole
+network (clearing chain state), after confirmation (skipped with `--force`). Builds and validation happen before
 anything is stopped. If starting fails after that, LocalNet is left as it is; run `algorand localnet reset` to recover.
 
 Named instances are recommended, especially when sharing configuration with the Python CLI, which does not

@@ -119,7 +119,6 @@ func TestLocalnetMixedImageSourceUpdates(t *testing.T) {
 				path := localnetConfigFile(env, string(data))
 				assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
 				env.MockRunningLocalnet("sandbox_test")
-				moveRemoteRef(env)
 				args := []string{"localnet", "reset"}
 				if update {
 					args = append(args, "--update")
@@ -153,32 +152,33 @@ func TestLocalnetMixedImageSourceUpdates(t *testing.T) {
 	}
 }
 
-func TestLocalnetDefaultImagePullFailurePreservesNetwork(t *testing.T) {
-	for _, service := range []struct{ key, image string }{
-		{"algodSource", sandbox.AlgorandImage},
-		{"indexerSource", sandbox.IndexerImage},
-		{"conduitSource", sandbox.ConduitImage},
-	} {
-		t.Run(service.key, func(t *testing.T) {
-			env := setupLocalnet(t)
-			env.MockNoRunningLocalnet()
-			env.MockHealthSuccess()
-			path := localnetConfigFile(env, fmt.Sprintf(`{"%s":{"image":"custom:test"}}`, service.key))
-			assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
-			composePath := filepath.Join(env.SandboxDir("sandbox_test"), "docker-compose.yml")
-			previous := env.ReadFile(composePath)
-			env.Proc.Calls = nil
-			env.Proc.BadExit("docker image inspect " + service.image)
-			env.Proc.BadExit("docker pull " + service.image)
-			path = localnetConfigFile(env, fmt.Sprintf(`{"%s":{"image":%q}}`, service.key, service.image))
-			assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path, "--force"), 1)
-			assertRan(t, env, "docker pull "+service.image, true)
-			assertRan(t, env, "docker compose down", false)
-			if got := env.ReadFile(composePath); got != previous {
-				t.Error("failed pull changed the compose file")
-			}
-		})
+func TestLocalnetDefaultImageClearsCustomSelection(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	custom := localnetConfigFile(env, `{"algodSource":{"image":"custom/algod:dev"}}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", custom), 0)
+	sourceFile := filepath.Join(env.SandboxDir("sandbox_foo"), "algod-source.json")
+	if _, err := os.Stat(sourceFile); err != nil {
+		t.Fatalf("custom image was not saved: %v", err)
 	}
+	path := localnetConfigFile(env, `{"algodSource":{"image":"algorand/algod:latest"}}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"), 0)
+	if _, err := os.Stat(sourceFile); !os.IsNotExist(err) {
+		t.Errorf("default image left the custom selection saved: %v", err)
+	}
+	compose := env.ReadFile(filepath.Join(env.SandboxDir("sandbox_foo"), "docker-compose.yml"))
+	if !strings.Contains(compose, "\n    image: algorand/algod:latest\n") || strings.Contains(compose, "custom/algod") {
+		t.Errorf("compose file does not use the default algod image:\n%s", compose)
+	}
+	// Re-selecting the default image is a no-op.
+	env.Proc.Calls = nil
+	env.ConfirmCalls = nil
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	if len(env.ConfirmCalls) != 0 {
+		t.Errorf("selecting the default image prompted: %v", env.ConfirmCalls)
+	}
+	assertRan(t, env, "docker compose down", false)
 }
 
 func TestLocalnetPrebuiltImagesDefaultReset(t *testing.T) {
@@ -208,7 +208,7 @@ func TestLocalnetRejectsInvalidSavedImageSelection(t *testing.T) {
 			env.WriteFile(filepath.Join(env.SandboxDir("sandbox"), service.name+"-source.json"), `{"image":"custom:tag","ref":"main"}`)
 			result := env.Invoke("", "localnet", "start")
 			assertExitCode(t, result, 1)
-			assertContains(t, result.Output, "image cannot be combined with repo, ref, or build")
+			assertContains(t, result.Output, "image cannot be combined with repo or ref")
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 		})
 	}
@@ -217,10 +217,10 @@ func TestLocalnetRejectsInvalidSavedImageSelection(t *testing.T) {
 func TestLocalnetRejectsInvalidImageSelection(t *testing.T) {
 	for _, service := range imageServices {
 		for _, value := range []string{
-			`{"image":""}`, `{"image":" "}`, `{"image":null}`, `{"image":123}`, `{"image":{}}`,
+			`{"image":""}`, `{"image":" "}`, `{"image":123}`, `{"image":{}}`,
 			`{"image":"custom:tag","repo":"https://example.com/fork.git"}`,
-			`{"image":"custom:tag","ref":"main"}`, `{"image":"custom:tag","ref":""}`,
-			`{"image":"custom:tag\nother: true"}`, `{"image":"${IMAGE}"}`,
+			`{"image":"custom:tag","ref":"main"}`,
+			`{"image":"custom:tag\nother: true"}`, `{"image":"${IMAGE}"}`, `{"image":"--all-tags"}`,
 		} {
 			t.Run(service.name+value, func(t *testing.T) {
 				env := setupLocalnet(t)

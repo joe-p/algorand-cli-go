@@ -118,8 +118,6 @@ func TestLocalnetServiceSourceCombinations(t *testing.T) {
 					t.Errorf("source Compose definition not up to date: %v, %v", status, err)
 				}
 				env.MockRunningLocalnet("sandbox_test")
-				// A moved ref makes --update rebuild.
-				moveRemoteRef(env)
 				args := []string{"localnet", "reset"}
 				if update {
 					args = append(args, "--update")
@@ -155,46 +153,6 @@ func TestLocalnetServiceSourceCombinations(t *testing.T) {
 	}
 }
 
-func TestLocalnetAdditionalSourcesInvalidConfig(t *testing.T) {
-	for _, key := range []string{"indexerSource", "conduitSource"} {
-		for _, value := range []string{`{}`, `null`, `"main"`, `{"ref":""}`, `{"repo":" "}`, `{"ref":123}`, `{"reff":"main"}`} {
-			t.Run(key+value, func(t *testing.T) {
-				env := setupLocalnet(t)
-				env.MockRunningLocalnet("sandbox")
-				path := localnetConfigFile(env, fmt.Sprintf(`{"%s":%s}`, key, value))
-				result := env.Invoke("", "localnet", "start", "--name", "test", "--config", path)
-				assertExitCode(t, result, 1)
-				assertContains(t, result.Output, "invalid LocalNet config")
-				if len(sourceBuilds(env)) != 0 || len(env.ConfirmCalls) != 0 {
-					t.Error("invalid config caused a build or restart prompt")
-				}
-			})
-		}
-	}
-}
-
-func TestLocalnetAdditionalSourceBuildFailure(t *testing.T) {
-	for _, service := range []string{"indexer", "conduit"} {
-		t.Run(service, func(t *testing.T) {
-			env := setupLocalnet(t)
-			env.MockNoRunningLocalnet()
-			env.WriteLatestCompose("sandbox")
-			env.Proc.BadExit("docker build")
-			path := localnetConfigFile(env, fmt.Sprintf(`{"%sSource":{"ref":"missing"}}`, service))
-			result := env.Invoke("", "localnet", "start", "--config", path)
-			assertExitCode(t, result, 1)
-			assertContains(t, result.Output, "Failed to build "+service+" from source")
-			if got := env.ReadFile(filepath.Join(env.SandboxDir("sandbox"), "docker-compose.yml")); got != sandbox.DockerComposeYAML("algorand_sandbox") {
-				t.Error("failed build changed Compose configuration")
-			}
-			if _, err := os.Stat(filepath.Join(env.SandboxDir("sandbox"), service+"-source.json")); !os.IsNotExist(err) {
-				t.Error("failed build saved source selection")
-			}
-			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
-		})
-	}
-}
-
 func TestLocalnetSourceBuildFailureIsAtomic(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
@@ -215,18 +173,6 @@ func TestLocalnetSourceBuildFailureIsAtomic(t *testing.T) {
 		t.Error("failed multi-service build modified Compose configuration")
 	}
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
-}
-
-func TestLocalnetUpdatePullsUnlistedServices(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.MockHealthSuccess()
-	env.Proc.Set("docker compose config --services", []string{"algod", "conduit", "indexer-db", "indexer", "extra"}, 0)
-	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
-	env.MockRunningLocalnet("sandbox_test")
-	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
-	assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet conduit indexer-db indexer extra", true)
 }
 
 func TestLocalnetCustomImageStillChecksDefaultImages(t *testing.T) {

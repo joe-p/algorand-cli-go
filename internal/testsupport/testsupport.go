@@ -29,7 +29,6 @@ import (
 type CommandMock struct {
 	ExitCode   int
 	Output     []string
-	Stderr     []string
 	NotFound   bool
 	SideEffect func()
 }
@@ -52,8 +51,8 @@ type ProcMock struct {
 	Calls []Call
 	// SourceImages, when non-nil, fakes each engine's store of source-built
 	// images (tags starting with "algorand-"), keyed by "<engine> <tag>": a
-	// successful build adds its tag, `image rm` removes it, and `image
-	// inspect`/`image ls` report it. Explicitly set mocks take precedence.
+	// successful build adds its tag and `image inspect` reports it. Explicitly
+	// set mocks take precedence.
 	SourceImages map[string]bool
 }
 
@@ -61,39 +60,19 @@ func isSourceImageTag(tag string) bool {
 	return strings.HasPrefix(tag, "algorand-") && strings.Contains(tag, ":")
 }
 
-// sourceImageMock fakes image commands on source-built tags; see SourceImages.
+// sourceImageMock fakes `image inspect` on source-built tags; see SourceImages.
 func (m *ProcMock) sourceImageMock(args []string) (CommandMock, bool) {
-	if m.SourceImages == nil || len(args) < 4 || args[1] != "image" {
-		return CommandMock{}, false
-	}
-	verb, tag := args[2], args[3]
-	if verb == "ls" && len(args) > 4 {
-		tag = args[4]
-	}
-	if !isSourceImageTag(tag) {
+	if m.SourceImages == nil || len(args) < 4 || args[1] != "image" || args[2] != "inspect" || !isSourceImageTag(args[3]) {
 		return CommandMock{}, false
 	}
 	if prefix, found := m.lookupPrefix(strings.Join(args, " ")); found && len(prefix) >= len(strings.Join(args[:3], " ")) {
 		return CommandMock{}, false
 	}
-	key := args[0] + " " + tag
-	exists := m.SourceImages[key]
-	switch verb {
-	case "inspect":
-		if exists {
-			return CommandMock{Output: []string{"sha256:" + tag}}, true
-		}
-		return CommandMock{ExitCode: 1, Stderr: []string{"Error: No such image: " + tag}}, true
-	case "ls":
-		if exists {
-			return CommandMock{Output: []string{"sha256:" + tag}}, true
-		}
-		return CommandMock{}, true
-	case "rm":
-		delete(m.SourceImages, key)
-		return CommandMock{}, true
+	tag := args[3]
+	if m.SourceImages[args[0]+" "+tag] {
+		return CommandMock{Output: []string{"sha256:" + tag}}, true
 	}
-	return CommandMock{}, false
+	return CommandMock{ExitCode: 1, Output: []string{"Error: No such image: " + tag}}, true
 }
 
 var defaultOutput = []string{"STDOUT", "STDERR"}
@@ -104,13 +83,6 @@ func (m *ProcMock) Set(prefix string, output []string, exitCode int, sideEffect 
 	if len(sideEffect) > 0 {
 		mock.SideEffect = sideEffect[0]
 	}
-	m.mocks[prefix] = mock
-}
-
-// SetStderr adds stderr lines to the existing mock for prefix, written after its stdout.
-func (m *ProcMock) SetStderr(prefix string, stderr []string) {
-	mock := m.mocks[prefix]
-	mock.Stderr = stderr
 	m.mocks[prefix] = mock
 }
 
@@ -163,12 +135,6 @@ func (m *ProcMock) execute(spec proc.Spec) (int, error) {
 				line += "\n"
 			}
 			_, _ = io.WriteString(spec.Stdout, line)
-		}
-		for _, line := range mock.Stderr {
-			if !strings.HasSuffix(line, "\n") {
-				line += "\n"
-			}
-			_, _ = io.WriteString(spec.Stderr, line)
 		}
 	}
 	return mock.ExitCode, nil
@@ -279,9 +245,7 @@ type Env struct {
 	HTTP *HTTPMock
 	// ConfirmAnswer is the answer given to confirmation prompts.
 	ConfirmAnswer bool
-	// ConfirmFunc, if set, answers confirmation prompts instead of ConfirmAnswer.
-	ConfirmFunc  func(message string) bool
-	ConfirmCalls []ConfirmCall
+	ConfirmCalls  []ConfirmCall
 }
 
 // Setup creates an isolated test environment, restored when the test completes.
@@ -319,9 +283,6 @@ func Setup(t *testing.T) *Env {
 	httpx.Client = &http.Client{Transport: env.HTTP}
 	prompt.Confirm = func(message string, defaultValue bool) (bool, error) {
 		env.ConfirmCalls = append(env.ConfirmCalls, ConfirmCall{message, defaultValue})
-		if env.ConfirmFunc != nil {
-			return env.ConfirmFunc(message), nil
-		}
 		return env.ConfirmAnswer, nil
 	}
 	sandbox.HealthCheckTimings.AlgodWait = 100 * time.Millisecond

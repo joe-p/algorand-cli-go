@@ -72,8 +72,6 @@ type Result struct {
 	ExitCode int
 	// Output is the process's stdout and stderr, interleaved, with line endings normalised to "\n".
 	Output string
-	// Stderr is the process's stderr when Options.StdoutOnly is set; Output then holds only stdout.
-	Stderr string
 }
 
 // Options configures Run.
@@ -90,9 +88,6 @@ type Options struct {
 	// ExcludeFromConsole logs command output to the log file only instead of the console.
 	ExcludeFromConsole bool
 	PassStdin          bool
-	// StdoutOnly captures only stdout in Result.Output and stderr separately in
-	// Result.Stderr, for commands whose output is parsed.
-	StdoutOnly bool
 }
 
 func cwdOr(dir string) string {
@@ -174,7 +169,8 @@ func Run(command []string, options Options) (Result, error) {
 	}
 
 	var lines []string
-	logLine := func(line string) {
+	onLine := func(line string) {
+		lines = append(lines, line)
 		if options.ExcludeFromConsole {
 			return
 		}
@@ -185,32 +181,17 @@ func Run(command []string, options Options) (Result, error) {
 			logger.Log(level, message)
 		}
 	}
-	onLine := func(line string) {
-		lines = append(lines, line)
-		logLine(line)
-	}
 	var mu sync.Mutex
 	var splitters []*lineSplitter
-	newWriterWith := func(w func(string), handle func(string)) *teeWriter {
-		splitter := &lineSplitter{onLine: handle}
+	newWriter := func(w func(string)) *teeWriter {
+		splitter := &lineSplitter{onLine: onLine}
 		splitters = append(splitters, splitter)
 		return &teeWriter{mu: &mu, w: w, splitter: splitter}
 	}
-	newWriter := func(w func(string)) *teeWriter { return newWriterWith(w, onLine) }
-	var stderrLines []string
-	onStderrLine := func(line string) {
-		stderrLines = append(stderrLines, line)
-		logLine(line)
-	}
 	spec := Spec{Args: command, Dir: options.Dir, Env: options.Env, PassStdin: options.PassStdin}
-	switch {
-	case options.Passthrough && options.StdoutOnly:
-		spec.Stdout, spec.Stderr = newWriter(log.WriteStdout), newWriterWith(log.WriteStderr, onStderrLine)
-	case options.Passthrough:
+	if options.Passthrough {
 		spec.Stdout, spec.Stderr = newWriter(log.WriteStdout), newWriter(log.WriteStderr)
-	case options.StdoutOnly:
-		spec.Stdout, spec.Stderr = newWriter(nil), newWriterWith(nil, onStderrLine)
-	default:
+	} else {
 		// the same writer for both, so the output is interleaved in the correct order (like stderr=STDOUT)
 		w := newWriter(nil)
 		spec.Stdout, spec.Stderr = w, w
@@ -225,9 +206,7 @@ func Run(command []string, options Options) (Result, error) {
 		splitter.Close()
 	}
 	mu.Unlock()
-	result, err := finish(commandStr, code, strings.Join(lines, ""), options.BadReturnCodeErrorMessage)
-	result.Stderr = strings.Join(stderrLines, "")
-	return result, err
+	return finish(commandStr, code, strings.Join(lines, ""), options.BadReturnCodeErrorMessage)
 }
 
 func finish(commandStr string, code int, output, badReturnCodeErrorMessage string) (Result, error) {
