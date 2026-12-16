@@ -152,6 +152,34 @@ func TestLocalnetMixedImageSourceUpdates(t *testing.T) {
 	}
 }
 
+func TestLocalnetDefaultImagePullFailurePreservesNetwork(t *testing.T) {
+	for _, service := range []struct{ key, image string }{
+		{"algodSource", sandbox.AlgorandImage},
+		{"indexerSource", sandbox.IndexerImage},
+		{"conduitSource", sandbox.ConduitImage},
+	} {
+		t.Run(service.key, func(t *testing.T) {
+			env := setupLocalnet(t)
+			env.MockNoRunningLocalnet()
+			env.MockHealthSuccess()
+			path := localnetConfigFile(env, fmt.Sprintf(`{"%s":{"image":"custom:test"}}`, service.key))
+			assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
+			composePath := filepath.Join(env.SandboxDir("sandbox_test"), "docker-compose.yml")
+			previous := env.ReadFile(composePath)
+			env.Proc.Calls = nil
+			env.Proc.BadExit("docker image inspect " + service.image)
+			env.Proc.BadExit("docker pull " + service.image)
+			path = localnetConfigFile(env, fmt.Sprintf(`{"%s":{"image":%q}}`, service.key, service.image))
+			assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path, "--force"), 1)
+			assertRan(t, env, "docker pull "+service.image, true)
+			assertRan(t, env, "docker compose down", false)
+			if got := env.ReadFile(composePath); got != previous {
+				t.Error("failed pull changed the compose file")
+			}
+		})
+	}
+}
+
 func TestLocalnetPrebuiltImagesDefaultReset(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()

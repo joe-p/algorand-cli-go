@@ -184,6 +184,30 @@ func TestLocalnetFailedStartRestartsStoppedLocalnet(t *testing.T) {
 	}
 }
 
+func TestLocalnetFailedComposeUpRestartsStoppedLocalnet(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockHealthSuccess()
+	env.WriteLatestCompose("sandbox_bar")
+	env.MockRunningLocalnet("sandbox_bar")
+	// Fail only the target's up; allow the subsequent restart to succeed.
+	env.Proc.Set("docker compose up", nil, 1, func() {
+		env.Proc.Set("docker compose up", nil, 0)
+	})
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--force"), 1)
+	var ups, stops []string
+	for _, call := range env.Proc.Calls {
+		if strings.HasPrefix(call.String(), "docker compose up") {
+			ups = append(ups, filepath.Base(call.Dir))
+		}
+		if call.String() == "docker compose stop" {
+			stops = append(stops, filepath.Base(call.Dir))
+		}
+	}
+	if strings.Join(ups, ",") != "sandbox_foo,sandbox_bar" || strings.Join(stops, ",") != "sandbox_bar,sandbox_foo" {
+		t.Errorf("unexpected up/stop sequence: ups=%v stops=%v", ups, stops)
+	}
+}
+
 func TestLocalnetUnresolvedRefKeepsExistingSourceImage(t *testing.T) {
 	env, path := prepareRebuiltSource(t, commitB)
 	env.Proc.BadExit("git ls-remote")

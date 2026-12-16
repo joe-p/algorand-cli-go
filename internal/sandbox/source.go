@@ -369,10 +369,6 @@ func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
 	change.previousImage = ""
 	engineName := engine.Get()
 	if change.source.Image != "" {
-		// The published default image is handled by the normal pull workflow.
-		if change.useDefault {
-			return nil
-		}
 		// Make sure the image exists now, while any running network is still
 		// intact, rather than failing to pull it after the network is torn down.
 		return ensureImageAvailable(engineName, change.spec.name, change.source.Image)

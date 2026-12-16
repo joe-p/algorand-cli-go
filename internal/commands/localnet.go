@@ -349,17 +349,27 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// start then fails before this LocalNet is brought up.
 	var stoppedActive *sandbox.ComposeSandbox
 	defer func() {
-		if err == nil || committed {
+		if err == nil {
 			return
 		}
 		defer func() {
 			if stoppedActive == nil {
 				return
 			}
+			// A failed compose up can leave some target containers running and
+			// occupying the ports needed by the previously active LocalNet.
+			if committed {
+				if stopErr := sb.Stop(); stopErr != nil {
+					localnetLogger.Warning(fmt.Sprintf("Failed to stop the partially started LocalNet %s: %v", sb.Name, stopErr))
+				}
+			}
 			if restartErr := stoppedActive.Up(); restartErr != nil {
 				localnetLogger.Warning(fmt.Sprintf("Failed to restart the previously running LocalNet %s: %v", stoppedActive.Name, restartErr))
 			}
 		}()
+		if committed {
+			return
+		}
 		if restoreConfiguration != nil {
 			if restoreErr := restoreConfiguration(); restoreErr != nil {
 				localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous LocalNet configuration: %v", restoreErr))
