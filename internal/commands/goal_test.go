@@ -1,6 +1,8 @@
 package commands_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -229,4 +231,31 @@ func TestGoalEngineNotRunning(t *testing.T) {
 	result := env.Invoke(cwd, "goal", "node", "status")
 	assertExitCode(t, result, 1)
 	assertContains(t, result.Output, "Error: docker engine isn't running; please start it.")
+}
+
+func TestGoalUsesRunningLocalnetDirectoryForMount(t *testing.T) {
+	env, cwd := setupGoal(t)
+	sandboxDir := filepath.Join(env.Root, "custom", "sandbox_foo")
+	composePath := filepath.Join(sandboxDir, "docker-compose.yml")
+	env.WriteFile(composePath, "name: \"algorand_sandbox_foo\"\n")
+	composeJSON, err := json.Marshal(composePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Proc.Set("docker compose ls --format json --filter name=algorand_sandbox*", []string{
+		fmt.Sprintf(`[{"Name": "algorand_sandbox_foo", "Status": "running", "ConfigFiles": %s}]`, composeJSON),
+	}, 0)
+	env.MockAlgodRunning("foo")
+	input := filepath.Join(cwd, "in.teal")
+	env.WriteFile(input, "input")
+	var copied bool
+	env.Proc.Set("docker exec", nil, 0, func() {
+		content, err := os.ReadFile(filepath.Join(sandboxDir, "goal_mount", "in.teal"))
+		copied = err == nil && string(content) == "input"
+	})
+
+	assertExitCode(t, env.Invoke(cwd, "goal", "clerk", "compile", "in.teal"), 0)
+	if !copied {
+		t.Error("goal didn't copy the input file into the running LocalNet's goal_mount")
+	}
 }

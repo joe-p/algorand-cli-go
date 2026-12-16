@@ -253,7 +253,37 @@ func (s *ComposeSandbox) defaultProjectName() string {
 	return name + "_" + hex.EncodeToString(sum[:4])
 }
 
-var composeNamePattern = regexp.MustCompile(`(?m)^name:\s*"?([^"\s]+)"?\s*$`)
+var composeNameLinePattern = regexp.MustCompile(`(?m)^name:[ \t]*([^\r\n]*)$`)
+
+// parseComposeName extracts a top-level YAML `name:` value, accepting unquoted,
+// double-quoted, and single-quoted scalars, with an optional trailing comment.
+func parseComposeName(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.HasPrefix(value, "#") {
+		return ""
+	}
+	if value[0] == '"' || value[0] == '\'' {
+		quote := value[0]
+		for i := 1; i < len(value); i++ {
+			if quote == '"' && value[i] == '\\' {
+				i++
+				continue
+			}
+			if value[i] == quote {
+				rest := strings.TrimSpace(value[i+1:])
+				if rest != "" && !strings.HasPrefix(rest, "#") {
+					return ""
+				}
+				return value[1:i]
+			}
+		}
+		return ""
+	}
+	if end := strings.IndexAny(value, " \t#"); end >= 0 {
+		value = value[:end]
+	}
+	return value
+}
 
 // declaredProjectName returns the top-level name in the existing compose file, if any.
 func (s *ComposeSandbox) declaredProjectName() string {
@@ -261,8 +291,8 @@ func (s *ComposeSandbox) declaredProjectName() string {
 	if err != nil {
 		return ""
 	}
-	if match := composeNamePattern.FindSubmatch(content); match != nil {
-		return string(match[1])
+	if match := composeNameLinePattern.FindSubmatch(content); match != nil {
+		return parseComposeName(string(match[1]))
 	}
 	return ""
 }

@@ -73,7 +73,7 @@ func runGoal(console, interactive bool, goalArgs []string) error {
 		goalLogger.Info("A named LocalNet is running, goal command will be executed against the named LocalNet")
 	}
 
-	volumeMountPathLocal := goal.VolumeMountPathLocal(sb.Name)
+	volumeMountPathLocal := goal.VolumeMountPathLocal(sb.Directory)
 
 	status, err := sb.ComposeFileStatus()
 	if err != nil {

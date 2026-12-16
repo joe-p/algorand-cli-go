@@ -158,7 +158,7 @@ func runConfig(engineName string, force bool) error {
 		if err := sb.EnsureSourceImages(engineName); err != nil {
 			return err
 		}
-		if err := sb.Down(); err != nil {
+		if err := sb.DownOrFail(); err != nil {
 			return err
 		}
 		if err := engine.Save(engineName); err != nil {
@@ -534,13 +534,32 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			return err
 		}
 	}
-	// From here the network is recreated (or started) with the new images, so
-	// the images they replaced are no longer needed.
-	committed = true
-	for _, change := range serviceChanges {
-		sb.DiscardPreviousImage(change)
+	newLocalnet := status == sandbox.Missing
+	if !newLocalnet {
+		// From here the existing network is recreated with the new images, so
+		// the images they replaced are no longer needed.
+		committed = true
+		for _, change := range serviceChanges {
+			sb.DiscardPreviousImage(change)
+		}
 	}
-	return sb.Up()
+	if err := sb.Up(); err != nil {
+		if newLocalnet {
+			// A failed compose up can leave some containers running; stop them
+			// before the deferred rollback removes their compose file.
+			if stopErr := sb.Stop(); stopErr != nil {
+				localnetLogger.Warning(fmt.Sprintf("Failed to stop the partially started LocalNet %s: %v", sb.Name, stopErr))
+			}
+		}
+		return err
+	}
+	if newLocalnet {
+		committed = true
+		for _, change := range serviceChanges {
+			sb.DiscardPreviousImage(change)
+		}
+	}
+	return nil
 }
 
 func runStop(legacy bool) error {

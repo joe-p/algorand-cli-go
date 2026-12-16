@@ -99,3 +99,29 @@ func TestComposeFileWithPreHashProjectNameIsUpToDate(t *testing.T) {
 		t.Errorf("ProjectName() = %s, want %s", got, s.legacyProjectName())
 	}
 }
+
+func TestParseComposeNameQuotesAndComments(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{`"algorand_sandbox_foo"`, "algorand_sandbox_foo"},
+		{`'algorand_sandbox_foo'`, "algorand_sandbox_foo"},
+		{`algorand_sandbox_foo`, "algorand_sandbox_foo"},
+		{`'algorand_sandbox_foo' # hand edit`, "algorand_sandbox_foo"},
+		{`"algorand_sandbox_foo" # hand edit`, "algorand_sandbox_foo"},
+		{`algorand_sandbox_foo # hand edit`, "algorand_sandbox_foo"},
+	} {
+		if got := parseComposeName(tc.value); got != tc.want {
+			t.Errorf("parseComposeName(%q) = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+	dir := t.TempDir()
+	s := &ComposeSandbox{Name: BaseName, Directory: filepath.Join(dir, BaseName)}
+	if err := os.Mkdir(s.Directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.ComposeFilePath(), []byte("name: 'algorand_sandbox'\nservices: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ProjectName(); got != s.legacyProjectName() {
+		t.Errorf("ProjectName() = %q, want %q", got, s.legacyProjectName())
+	}
+}

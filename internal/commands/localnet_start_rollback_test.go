@@ -56,19 +56,38 @@ func TestLocalnetFailedStartRestoresConfiguration(t *testing.T) {
 }
 
 func TestLocalnetFailedNewLocalnetStartRemovesConfiguration(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockRunningLocalnet("sandbox_bar")
-	env.Proc.BadExit("docker compose stop")
-	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
-	if result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"); result.ExitCode == 0 {
-		t.Fatal("expected start to fail")
-	}
-	dir := env.SandboxDir("sandbox_foo")
-	for _, file := range []string{"docker-compose.yml", "algod-source.json", "algod_network_template.json"} {
-		if _, err := os.Stat(filepath.Join(dir, file)); !os.IsNotExist(err) {
-			t.Errorf("failed start left %s behind: %v", file, err)
+	t.Run("stopping another LocalNet fails", func(t *testing.T) {
+		env := setupLocalnet(t)
+		env.MockRunningLocalnet("sandbox_bar")
+		env.Proc.BadExit("docker compose stop")
+		path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
+		if result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"); result.ExitCode == 0 {
+			t.Fatal("expected start to fail")
 		}
-	}
+		dir := env.SandboxDir("sandbox_foo")
+		for _, file := range []string{"docker-compose.yml", "algod-source.json", "algod_network_template.json"} {
+			if _, err := os.Stat(filepath.Join(dir, file)); !os.IsNotExist(err) {
+				t.Errorf("failed start left %s behind: %v", file, err)
+			}
+		}
+	})
+	t.Run("compose up fails", func(t *testing.T) {
+		env := setupLocalnet(t)
+		env.MockNoRunningLocalnet()
+		env.MockHealthSuccess()
+		env.Proc.BadExit("docker compose up")
+		path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
+		if result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path); result.ExitCode == 0 {
+			t.Fatal("expected start to fail")
+		}
+		dir := env.SandboxDir("sandbox_foo")
+		for _, file := range []string{"docker-compose.yml", "algod-source.json", "algod_network_template.json"} {
+			if _, err := os.Stat(filepath.Join(dir, file)); !os.IsNotExist(err) {
+				t.Errorf("failed start left %s behind: %v", file, err)
+			}
+		}
+		assertRan(t, env, "docker compose stop", true)
+	})
 }
 
 func TestLocalnetDeclinedDevOverrideWithSavedSettingsStillStarts(t *testing.T) {

@@ -152,3 +152,17 @@ func TestLocalnetResetMigratesPreHashProjectName(t *testing.T) {
 	compose := env.ReadFile(filepath.Join(dir, "docker-compose.yml"))
 	assertContains(t, compose, `name: "algorand_sandbox_`)
 }
+
+func TestLocalnetConfigEngineSwitchDownFailureLeavesEngineUnchanged(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	assertExitCode(t, env.Invoke("", "localnet", "start"), 0)
+	env.MockRunningLocalnet("sandbox")
+	env.Proc.BadExit("docker compose down")
+	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 1)
+	assertRan(t, env, "podman compose up --detach --quiet-pull", false)
+	if _, err := os.Stat(filepath.Join(env.AppConfigDir(), "active-container-engine")); !os.IsNotExist(err) {
+		t.Errorf("failed engine switch saved the new engine: %v", err)
+	}
+}

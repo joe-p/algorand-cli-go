@@ -24,9 +24,9 @@ var logger = log.New("algorand.core.goal")
 // VolumeMountPathDocker is the goal_mount path inside the algod container (always a POSIX path).
 const VolumeMountPathDocker = "/root/goal_mount/"
 
-// VolumeMountPathLocal returns the local goal_mount directory for the named sandbox.
-func VolumeMountPathLocal(directoryName string) string {
-	mountPath := filepath.Join(conf.AppConfigDir(), directoryName, "goal_mount")
+// VolumeMountPathLocal returns the local goal_mount directory for a LocalNet's sandbox directory.
+func VolumeMountPathLocal(sandboxDirectory string) string {
+	mountPath := filepath.Join(sandboxDirectory, "goal_mount")
 	if engine.Get() == engine.Podman {
 		// Pre create the directory to avoid permission issues
 		_ = os.MkdirAll(mountPath, 0o755)
