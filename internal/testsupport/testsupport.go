@@ -50,6 +50,50 @@ type ProcMock struct {
 	mu    sync.Mutex
 	mocks map[string]CommandMock
 	Calls []Call
+	// SourceImages, when non-nil, fakes each engine's store of source-built
+	// images (tags starting with "algorand-"), keyed by "<engine> <tag>": a
+	// successful build adds its tag, `image rm` removes it, and `image
+	// inspect`/`image ls` report it. Explicitly set mocks take precedence.
+	SourceImages map[string]bool
+}
+
+func isSourceImageTag(tag string) bool {
+	return strings.HasPrefix(tag, "algorand-") && strings.Contains(tag, ":")
+}
+
+// sourceImageMock fakes image commands on source-built tags; see SourceImages.
+func (m *ProcMock) sourceImageMock(args []string) (CommandMock, bool) {
+	if m.SourceImages == nil || len(args) < 4 || args[1] != "image" {
+		return CommandMock{}, false
+	}
+	verb, tag := args[2], args[3]
+	if verb == "ls" && len(args) > 4 {
+		tag = args[4]
+	}
+	if !isSourceImageTag(tag) {
+		return CommandMock{}, false
+	}
+	if prefix, found := m.lookupPrefix(strings.Join(args, " ")); found && len(prefix) >= len(strings.Join(args[:3], " ")) {
+		return CommandMock{}, false
+	}
+	key := args[0] + " " + tag
+	exists := m.SourceImages[key]
+	switch verb {
+	case "inspect":
+		if exists {
+			return CommandMock{Output: []string{"sha256:" + tag}}, true
+		}
+		return CommandMock{ExitCode: 1, Stderr: []string{"Error: No such image: " + tag}}, true
+	case "ls":
+		if exists {
+			return CommandMock{Output: []string{"sha256:" + tag}}, true
+		}
+		return CommandMock{}, true
+	case "rm":
+		delete(m.SourceImages, key)
+		return CommandMock{}, true
+	}
+	return CommandMock{}, false
 }
 
 var defaultOutput = []string{"STDOUT", "STDERR"}
@@ -78,13 +122,18 @@ func (m *ProcMock) NotFound(prefix string) {
 	m.mocks[prefix] = CommandMock{ExitCode: -1, NotFound: true}
 }
 
-func (m *ProcMock) lookup(command string) CommandMock {
+func (m *ProcMock) lookupPrefix(command string) (string, bool) {
 	best, found := "", false
 	for prefix := range m.mocks {
 		if (command == prefix || strings.HasPrefix(command, prefix+" ")) && (!found || len(prefix) > len(best)) {
 			best, found = prefix, true
 		}
 	}
+	return best, found
+}
+
+func (m *ProcMock) lookup(command string) CommandMock {
+	best, found := m.lookupPrefix(command)
 	if !found {
 		return CommandMock{Output: defaultOutput}
 	}
@@ -94,13 +143,19 @@ func (m *ProcMock) lookup(command string) CommandMock {
 func (m *ProcMock) execute(spec proc.Spec) (int, error) {
 	m.mu.Lock()
 	m.Calls = append(m.Calls, Call{Command: spec.Args, Dir: spec.Dir, Interactive: spec.Interactive})
-	mock := m.lookup(strings.Join(spec.Args, " "))
+	mock, faked := m.sourceImageMock(spec.Args)
+	if !faked {
+		mock = m.lookup(strings.Join(spec.Args, " "))
+	}
 	m.mu.Unlock()
 	if mock.NotFound {
 		return -1, &exec.Error{Name: spec.Args[0], Err: exec.ErrNotFound}
 	}
 	if mock.SideEffect != nil {
 		mock.SideEffect()
+	}
+	if mock.ExitCode == 0 && len(spec.Args) > 1 && spec.Args[1] == "build" {
+		m.recordBuild(spec.Args)
 	}
 	if !spec.Interactive {
 		for _, line := range mock.Output {
@@ -117,6 +172,19 @@ func (m *ProcMock) execute(spec proc.Spec) (int, error) {
 		}
 	}
 	return mock.ExitCode, nil
+}
+
+func (m *ProcMock) recordBuild(args []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.SourceImages == nil {
+		return
+	}
+	for i, arg := range args {
+		if arg == "--tag" && i+1 < len(args) {
+			m.SourceImages[args[0]+" "+args[i+1]] = true
+		}
+	}
 }
 
 // Commands returns the command lines executed so far.

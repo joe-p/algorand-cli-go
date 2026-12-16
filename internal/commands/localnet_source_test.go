@@ -119,10 +119,15 @@ func TestLocalnetAlgodSourceUpdatesKeepCustomConfiguration(t *testing.T) {
 	if len(builds) != 2 || !slices.Contains(builds[1].Command, "ALGOD_REF=second") || !slices.Contains(builds[1].Command, "ALGOD_REPO=https://example.com/fork.git") {
 		t.Fatalf("unexpected builds: %v", builds)
 	}
-	// An explicit repeat refreshes moving branches too.
+	// An explicit repeat rebuilds a branch that moved.
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", configPath), 0)
+	if len(sourceBuilds(env)) != 2 {
+		t.Fatal("explicit config rebuilt an unchanged branch")
+	}
+	moveRemoteRef(env)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", configPath, "--force"), 0)
 	if len(sourceBuilds(env)) != 3 {
-		t.Fatal("explicit config did not rebuild")
+		t.Fatal("explicit config did not rebuild a moved branch")
 	}
 }
 
@@ -161,6 +166,7 @@ func TestLocalnetAlgodSourceReset(t *testing.T) {
 				}
 				assertExitCode(t, env.Invoke("", args...), 0)
 				env.MockRunningLocalnet(fullName)
+				moveRemoteRef(env)
 				args = []string{"localnet", "reset"}
 				if update {
 					args = append(args, "--update")

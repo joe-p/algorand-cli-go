@@ -21,6 +21,7 @@ func setupLocalnet(t *testing.T) *testsupport.Env {
 	env.Proc.Set("docker compose config --services", []string{"algod", "conduit", "indexer-db", "indexer"}, 0)
 	// Source refs resolve unless a test mocks otherwise.
 	env.Proc.Set("git ls-remote", []string{commitA + "\trefs/heads/master"}, 0)
+	env.Proc.SourceImages = map[string]bool{}
 	return env
 }
 

@@ -24,121 +24,124 @@ func buildArg(t *testing.T, call testsupport.Call, flag string) string {
 	return call.Command[i+1]
 }
 
-// startRebuiltSource creates a LocalNet with an algod source build, then reruns
-// the same config with the rebuilt image coming from newCommit.
-func startRebuiltSource(t *testing.T, newCommit string, confirm bool, args ...string) *testsupport.Env {
-	t.Helper()
-	env, path := prepareRebuiltSource(t, newCommit)
-	env.ConfirmAnswer = confirm
-	assertExitCode(t, env.Invoke("", append([]string{"localnet", "start", "--name", "foo", "--config", path}, args...)...), 0)
-	if len(sourceBuilds(env)) != 1 {
-		t.Fatalf("rerun did not rebuild: %v", env.Proc.Commands())
-	}
-	return env
-}
-
-// prepareRebuiltSource creates a LocalNet named foo with an algod source build
-// and mocks the next build of the same config to produce an image from
-// newCommit. It returns the config path for the rerun.
-func prepareRebuiltSource(t *testing.T, newCommit string) (*testsupport.Env, string) {
+// startSource creates a LocalNet named foo with an algod source build of master
+// (resolving to commitA) and returns the config path and the image tag built.
+func startSource(t *testing.T) (*testsupport.Env, string, string) {
 	t.Helper()
 	env := setupLocalnet(t)
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"master"}}`)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
-	first := sourceBuilds(env)[0]
-	tag := buildArg(t, first, "--tag")
-	dockerfile := strings.TrimPrefix(buildArg(t, first, "--label"), "org.algorand.localnet.dockerfile=")
-
-	idInspect := "docker image inspect " + tag + " --format {{.Id}}"
-	env.Proc.Set(idInspect, []string{"sha256:old"}, 0)
-	env.Proc.Set("docker image inspect sha256:old", []string{dockerfile}, 0)
-	env.Proc.Set("docker run --rm --entrypoint cat sha256:old", []string{commitA}, 0)
-	env.Proc.Set("docker run --rm --entrypoint cat sha256:new", []string{newCommit}, 0)
-	env.Proc.Set("docker build", nil, 0, func() { env.Proc.Set(idInspect, []string{"sha256:new"}, 0) })
+	tag := buildArg(t, sourceBuilds(env)[0], "--tag")
 	env.Proc.Calls = nil
 	env.ConfirmCalls = nil
-	return env, path
+	return env, path, tag
 }
 
-func TestLocalnetSourceRebuildSameCommitKeepsChain(t *testing.T) {
-	env := startRebuiltSource(t, commitA, true)
+// moveRemoteRef makes every source ref resolve to commitB.
+func moveRemoteRef(env *testsupport.Env) {
+	env.Proc.Set("git ls-remote", []string{commitB + "\trefs/heads/master"}, 0)
+}
+
+func fooCompose(env *testsupport.Env) string {
+	return env.ReadFile(filepath.Join(env.SandboxDir("sandbox_foo"), "docker-compose.yml"))
+}
+
+func TestLocalnetSourceRerunSameCommitKeepsNetwork(t *testing.T) {
+	env, path, _ := startSource(t)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	if builds := sourceBuilds(env); len(builds) != 0 {
+		t.Errorf("unchanged source rebuilt: %v", builds)
+	}
 	if len(env.ConfirmCalls) != 0 {
 		t.Errorf("unchanged source prompted: %v", env.ConfirmCalls)
 	}
 	assertRan(t, env, "docker compose down", false)
-	if !slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
-		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
-	}
-	assertRan(t, env, "docker image rm sha256:new", true)
 }
 
-func TestLocalnetSourceRebuildNewCommitPromptsBeforeReset(t *testing.T) {
-	env := startRebuiltSource(t, commitB, true)
-	if len(env.ConfirmCalls) != 1 || !strings.Contains(env.ConfirmCalls[0].Message, "source changes") {
+func TestLocalnetSourceRerunNewCommitRecreatesNetwork(t *testing.T) {
+	env, path, oldTag := startSource(t)
+	moveRemoteRef(env)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	if len(env.ConfirmCalls) != 1 || !strings.Contains(env.ConfirmCalls[0].Message, "algod source") {
 		t.Fatalf("expected a reset prompt for the new commit: %v", env.ConfirmCalls)
 	}
+	builds := sourceBuilds(env)
+	if len(builds) != 1 {
+		t.Fatalf("builds = %v", builds)
+	}
+	newTag := buildArg(t, builds[0], "--tag")
+	if newTag == oldTag {
+		t.Fatal("new commit was built under the existing tag")
+	}
+	assertContains(t, fooCompose(env), "image: "+newTag)
 	assertRan(t, env, "docker compose down", true)
-	assertRan(t, env, "docker image rm sha256:new", false)
-	// The replaced image is no longer used once the network is recreated.
-	assertRan(t, env, "docker image rm sha256:old", true)
-}
-
-func TestLocalnetResetUpdateRemovesReplacedSourceImage(t *testing.T) {
-	env, _ := prepareRebuiltSource(t, commitB)
-	env.MockRunningLocalnet("sandbox_foo")
-	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
-	assertRan(t, env, "docker compose down", true)
-	assertRan(t, env, "docker image rm sha256:old", true)
-	if slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
-		t.Errorf("successful reset restored the previous image: %v", env.Proc.Commands())
+	assertRan(t, env, "docker image rm "+oldTag, true)
+	commands := env.Proc.Commands()
+	if build, down := slices.Index(commands, builds[0].String()), slices.Index(commands, "docker compose down"); build > down {
+		t.Errorf("source must be built before stopping LocalNet: %v", commands)
 	}
 }
 
-func TestLocalnetResetUpdateDownFailureRestoresSourceImage(t *testing.T) {
-	env, _ := prepareRebuiltSource(t, commitB)
-	env.MockRunningLocalnet("sandbox_foo")
-	env.Proc.NotFound("docker compose down")
-	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 1)
-	if !slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
-		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
-	}
-	assertRan(t, env, "docker image rm sha256:new", true)
-	assertRan(t, env, "docker image rm sha256:old", false)
-}
-
-func TestLocalnetStartDownFailureRestoresSourceImage(t *testing.T) {
-	env, path := prepareRebuiltSource(t, commitB)
-	env.Proc.NotFound("docker compose down")
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"), 1)
-	if !slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
-		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
-	}
-	assertRan(t, env, "docker image rm sha256:old", false)
-	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
-}
-
-func TestLocalnetSourceRebuildNewCommitForceResetsWithoutPrompt(t *testing.T) {
-	env := startRebuiltSource(t, commitB, true, "--force")
+func TestLocalnetSourceRerunNewCommitForceSkipsPrompt(t *testing.T) {
+	env, path, _ := startSource(t)
+	moveRemoteRef(env)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force"), 0)
 	if len(env.ConfirmCalls) != 0 {
 		t.Errorf("--force prompted: %v", env.ConfirmCalls)
 	}
 	assertRan(t, env, "docker compose down", true)
 }
 
-func TestLocalnetSourceRebuildNewCommitDeclinedKeepsPreviousImage(t *testing.T) {
-	env := startRebuiltSource(t, commitB, false)
-	if len(env.ConfirmCalls) != 1 {
-		t.Fatalf("expected one reset prompt: %v", env.ConfirmCalls)
+func TestLocalnetSourceRerunNewCommitDeclinedChangesNothing(t *testing.T) {
+	env, path, oldTag := startSource(t)
+	moveRemoteRef(env)
+	env.ConfirmAnswer = false
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 1)
+	if builds := sourceBuilds(env); len(builds) != 0 {
+		t.Errorf("declined change built: %v", builds)
 	}
-	if !slices.ContainsFunc(env.Proc.Commands(), func(c string) bool { return strings.HasPrefix(c, "docker tag sha256:old ") }) {
-		t.Errorf("previous image was not restored: %v", env.Proc.Commands())
-	}
-	assertRan(t, env, "docker image rm sha256:new", true)
-	assertRan(t, env, "docker image rm sha256:old", false)
+	assertContains(t, fooCompose(env), "image: "+oldTag)
 	assertRan(t, env, "docker compose down", false)
-	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
+}
+
+func TestLocalnetUnresolvedRefKeepsExistingBuild(t *testing.T) {
+	env, path, oldTag := startSource(t)
+	env.Proc.BadExit("git ls-remote")
+	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path)
+	assertExitCode(t, result, 0)
+	assertContains(t, result.Output, "using the existing algod build")
+	if builds := sourceBuilds(env); len(builds) != 0 {
+		t.Errorf("unresolved ref rebuilt the existing image: %v", builds)
+	}
+	assertContains(t, fooCompose(env), "image: "+oldTag)
+	assertRan(t, env, "docker compose down", false)
+}
+
+func TestLocalnetResetUpdateSameCommitDoesNotRebuild(t *testing.T) {
+	env, _, oldTag := startSource(t)
+	env.MockRunningLocalnet("sandbox_foo")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
+	if builds := sourceBuilds(env); len(builds) != 0 {
+		t.Errorf("unchanged ref rebuilt: %v", builds)
+	}
+	assertContains(t, fooCompose(env), "image: "+oldTag)
+	assertRan(t, env, "docker image rm "+oldTag, false)
+}
+
+func TestLocalnetResetUpdateNewCommitReplacesImage(t *testing.T) {
+	env, _, oldTag := startSource(t)
+	env.MockRunningLocalnet("sandbox_foo")
+	moveRemoteRef(env)
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
+	builds := sourceBuilds(env)
+	if len(builds) != 1 {
+		t.Fatalf("builds = %v", builds)
+	}
+	newTag := buildArg(t, builds[0], "--tag")
+	assertContains(t, fooCompose(env), "image: "+newTag)
+	assertRan(t, env, "docker image rm "+oldTag, true)
 }
 
 func TestLocalnetPartialImageCheckIsCachedPerImage(t *testing.T) {
@@ -190,6 +193,7 @@ func TestLocalnetResetUpdateBuildFailureLeavesLocalnetRunning(t *testing.T) {
 			}
 			assertExitCode(t, env.Invoke("", args...), 0)
 			env.MockRunningLocalnet(fullName)
+			moveRemoteRef(env)
 			env.Proc.BadExit("docker build")
 			env.Proc.Calls = nil
 			assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 1)

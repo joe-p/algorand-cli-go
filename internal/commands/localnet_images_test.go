@@ -119,6 +119,7 @@ func TestLocalnetMixedImageSourceUpdates(t *testing.T) {
 				path := localnetConfigFile(env, string(data))
 				assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
 				env.MockRunningLocalnet("sandbox_test")
+				moveRemoteRef(env)
 				args := []string{"localnet", "reset"}
 				if update {
 					args = append(args, "--update")
@@ -207,7 +208,7 @@ func TestLocalnetRejectsInvalidSavedImageSelection(t *testing.T) {
 			env.WriteFile(filepath.Join(env.SandboxDir("sandbox"), service.name+"-source.json"), `{"image":"custom:tag","ref":"main"}`)
 			result := env.Invoke("", "localnet", "start")
 			assertExitCode(t, result, 1)
-			assertContains(t, result.Output, "image cannot be combined with repo or ref")
+			assertContains(t, result.Output, "image cannot be combined with repo, ref, or build")
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
 		})
 	}

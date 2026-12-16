@@ -570,7 +570,7 @@ func (s *ComposeSandbox) Down() error {
 }
 
 // DownOrFail removes LocalNet's containers and returns an error if `compose
-// down` fails, so callers can roll back instead of recreating the network
+// down` fails, so callers stop instead of recreating the network
 // from changed images or configuration.
 func (s *ComposeSandbox) DownOrFail() error {
 	logger.Info("Cleaning up the running Algorand LocalNet...")
@@ -583,7 +583,7 @@ func (s *ComposeSandbox) Pull() error {
 	logger.Info("Fetching any container updates from DockerHub...")
 	services := ""
 	if s.HasSourceBuilds() {
-		// Source images are rebuilt separately (RebuildSources), before
+		// Source images are built separately (BuildServiceChange), before
 		// LocalNet is stopped. Locally built images can't be pulled; pull every other service,
 		// including any added to the compose file by hand.
 		// Parse stdout only: engines such as Podman print notices on stderr.

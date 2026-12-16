@@ -89,6 +89,7 @@ func TestLocalnetResetUpdateMissingConfigRebuildsSourcesAndPulls(t *testing.T) {
 		}
 	}
 	env.MockRunningLocalnet("sandbox_foo")
+	moveRemoteRef(env)
 	env.Proc.Calls = nil
 
 	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
@@ -96,24 +97,4 @@ func TestLocalnetResetUpdateMissingConfigRebuildsSourcesAndPulls(t *testing.T) {
 		t.Errorf("reset --update did not rebuild saved source: %v", builds)
 	}
 	assertRan(t, env, "docker compose pull --ignore-pull-failures --quiet conduit indexer-db indexer", true)
-}
-
-func TestLocalnetFailedUpAfterRecreateStopsPartialContainers(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.MockHealthSuccess()
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo"), 0)
-	env.Proc.Calls = nil
-	env.Proc.BadExit("docker compose up")
-	path := localnetConfigFile(env, `{"devMode":false}`)
-
-	result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path, "--force")
-	assertExitCode(t, result, 1)
-	assertRan(t, env, "docker compose down", true)
-	for _, call := range env.Proc.Calls {
-		if call.String() == "docker compose stop" && filepath.Base(call.Dir) == "sandbox_foo" {
-			return
-		}
-	}
-	t.Errorf("partially started LocalNet was not stopped: %v", env.Proc.Commands())
 }

@@ -41,7 +41,13 @@ type ServiceSource struct {
 	Repo  string `json:"repo,omitempty"`
 	Ref   string `json:"ref,omitempty"`
 	Image string `json:"image,omitempty"`
+	// Build identifies a source build: what the ref resolved to and the
+	// Dockerfile used. It is part of the image tag, so building new commits
+	// creates a new image instead of replacing the one a network runs.
+	Build string `json:"build,omitempty"`
 }
+
+var buildKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func hasWhitespaceOrControl(value string) bool {
 	return strings.IndexFunc(value, func(r rune) bool {
@@ -75,8 +81,8 @@ func validateSourceText(field, value string) error {
 
 func (source ServiceSource) validate() error {
 	if source.Image != "" {
-		if source.Repo != "" || source.Ref != "" {
-			return fmt.Errorf("image cannot be combined with repo or ref")
+		if source.Repo != "" || source.Ref != "" || source.Build != "" {
+			return fmt.Errorf("image cannot be combined with repo, ref, or build")
 		}
 		return validateServiceImage(source.Image)
 	}
@@ -85,6 +91,9 @@ func (source ServiceSource) validate() error {
 	}
 	if err := validateSourceText("ref", source.Ref); err != nil {
 		return err
+	}
+	if source.Build != "" && !buildKeyPattern.MatchString(source.Build) {
+		return fmt.Errorf("build must be 32 lowercase hex characters")
 	}
 	return nil
 }
@@ -95,8 +104,8 @@ type AlgodSource = ServiceSource
 type sourceSpec struct {
 	name, repo, ref, image, dockerfile string
 	// instance identifies the LocalNet the spec belongs to (see
-	// instanceKey). It keys local image tags so rebuilding one LocalNet never
-	// replaces the image another LocalNet runs.
+	// instanceKey). It keys local image tags so removing one LocalNet's old
+	// image never removes one another LocalNet runs.
 	instance string
 	source   **ServiceSource
 }
@@ -191,21 +200,21 @@ func (s *ComposeSandbox) loadSources() error {
 }
 
 // SourceImageTag returns the local tag of a source-built service image. The tag
-// is specific to the LocalNet (instance identifies it), so LocalNets that
-// build the same repo and ref never share, and so never replace, each other's image.
-func SourceImageTag(instance, service, repo, ref string) string {
-	hash := sha256.Sum256([]byte(instance + "\x00" + repo + "\x00" + ref))
+// is specific to the LocalNet (instance identifies it) and to the build, so a
+// new build never replaces an image that a network still runs.
+func SourceImageTag(instance, service, repo, ref, build string) string {
+	hash := sha256.Sum256([]byte(instance + "\x00" + repo + "\x00" + ref + "\x00" + build))
 	return fmt.Sprintf("algorand-%s:%x", service, hash[:12])
 }
 
 // SourceImageTag returns the local tag this LocalNet uses for a service built
 // from repo at ref.
-func (s *ComposeSandbox) SourceImageTag(service, repo, ref string) string {
-	return SourceImageTag(s.instanceKey(), service, repo, ref)
+func (s *ComposeSandbox) SourceImageTag(service string, source ServiceSource) string {
+	return SourceImageTag(s.instanceKey(), service, source.Repo, source.Ref, source.Build)
 }
 
 func (spec sourceSpec) tag(source *ServiceSource) string {
-	return SourceImageTag(spec.instance, spec.name, source.Repo, source.Ref)
+	return SourceImageTag(spec.instance, spec.name, source.Repo, source.Ref, source.Build)
 }
 
 func (spec sourceSpec) imageDefinitionFor(source *ServiceSource) string {
@@ -282,21 +291,22 @@ func (s *ComposeSandbox) imageDefinitionMismatch(service string) error {
 		service, service, s.ComposeFilePath(), reset)
 }
 
-// ServiceChange is a validated and built service selection that has not yet been saved.
+// ServiceChange is a resolved service selection that has not yet been saved.
 type ServiceChange struct {
 	spec          sourceSpec
 	source        ServiceSource
 	oldDefinition string
 	newDefinition string
-	// previousImage is the ID of the image the last build replaced under the
-	// same tag because it was built from a different commit or Dockerfile.
-	previousImage string
+	// oldTag is the source image the previous selection used, if any.
+	oldTag string
 	// useDefault clears the saved selection instead of saving one.
 	useDefault bool
 }
 
 // PrepareService resolves and validates a service selection and verifies that
-// the existing Compose definition can be updated safely. It neither builds nor saves.
+// the existing Compose definition can be updated safely. A source selection's
+// ref is resolved, so a ref that moved to new commits selects a new image. It
+// neither builds nor saves.
 func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource) (*ServiceChange, error) {
 	for _, spec := range s.sourceSpecs() {
 		if spec.name != service {
@@ -305,12 +315,12 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 		source := ServiceSource{Repo: spec.repo, Ref: spec.ref}
 		if selection.Image != "" {
 			// Image selection replaces saved source settings, not merges with them.
-			source = selection
+			source = ServiceSource{Image: selection.Image}
 		} else {
 			// Switching back from an image starts with source defaults. Partial
 			// updates to an existing source build retain its other saved fields.
-			if *spec.source != nil && (*spec.source).Image == "" {
-				source = **spec.source
+			if spec.buildsImage() {
+				source = ServiceSource{Repo: (*spec.source).Repo, Ref: (*spec.source).Ref}
 			}
 			if selection.Repo != "" {
 				source.Repo = selection.Repo
@@ -326,22 +336,65 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		oldDefinition := spec.imageDefinition()
 		if err == nil {
+			oldDefinition := spec.imageDefinition()
 			if _, found := replaceImageDefinition(string(compose), oldDefinition, oldDefinition); !found {
 				return nil, s.imageDefinitionMismatch(spec.name)
 			}
 		}
-		return &ServiceChange{
-			spec:          spec,
-			source:        source,
-			oldDefinition: oldDefinition,
-			newDefinition: spec.imageDefinitionFor(&source),
-			// Selecting the published default image is the same as having no selection.
-			useDefault: source.Image == spec.image,
-		}, nil
+		return newServiceChange(spec, source, false), nil
 	}
 	return nil, fmt.Errorf("unknown source service %q", service)
+}
+
+// RefreshSources resolves every saved source build's ref again for
+// `localnet reset --update`. A ref that moved, or can't be resolved, gets a
+// new build; the returned changes still have to be built and saved.
+func (s *ComposeSandbox) RefreshSources() []*ServiceChange {
+	var changes []*ServiceChange
+	for _, spec := range s.sourceSpecs() {
+		if spec.buildsImage() {
+			source := ServiceSource{Repo: (*spec.source).Repo, Ref: (*spec.source).Ref}
+			changes = append(changes, newServiceChange(spec, source, true))
+		}
+	}
+	return changes
+}
+
+// newServiceChange resolves a source selection's build key. When the ref can't
+// be resolved (offline, no git, a private repo, ...) the key is unique, which
+// forces a fresh build; unless refresh is set, an unchanged selection then
+// keeps its existing build instead.
+func newServiceChange(spec sourceSpec, source ServiceSource, refresh bool) *ServiceChange {
+	saved := *spec.source
+	if source.Image == "" {
+		nonce, resolved := buildNonce(&source)
+		source.Build = buildKey(nonce, spec.dockerfile)
+		unchanged := saved != nil && saved.Image == "" && saved.Repo == source.Repo && saved.Ref == source.Ref
+		if !resolved && !refresh && unchanged {
+			logger.Warning(fmt.Sprintf("Unable to resolve %s at %s; using the existing %s build. "+
+				"Run `algorand localnet reset --update` to rebuild it", source.Repo, source.Ref, spec.name))
+			source.Build = saved.Build
+		}
+	}
+	change := &ServiceChange{
+		spec:          spec,
+		source:        source,
+		oldDefinition: spec.imageDefinition(),
+		newDefinition: spec.imageDefinitionFor(&source),
+		// Selecting the published default image is the same as having no selection.
+		useDefault: source.Image == spec.image,
+	}
+	if saved != nil && saved.Image == "" {
+		change.oldTag = spec.tag(saved)
+	}
+	return change
+}
+
+// buildKey derives a ServiceSource.Build value.
+func buildKey(nonce, dockerfile string) string {
+	hash := sha256.Sum256([]byte(nonce + "\x00" + dockerfile))
+	return fmt.Sprintf("%x", hash[:16])
 }
 
 // Service returns the name of the service the change applies to.
@@ -350,91 +403,35 @@ func (change *ServiceChange) Service() string {
 }
 
 // ChangesDefinition reports whether applying the change selects a different
-// image for the service than the one currently configured.
+// image for the service than the one currently configured, including a new
+// build of the same ref.
 func (change *ServiceChange) ChangesDefinition() bool {
 	return change.oldDefinition != change.newDefinition
 }
 
-// ImageReplaced reports whether the last BuildServiceChange replaced an
-// existing local image under the same tag with one built from a different
-// commit or Dockerfile, e.g. after a moving ref advanced.
-func (change *ServiceChange) ImageReplaced() bool {
-	return change.previousImage != ""
-}
-
-// BuildServiceChange builds a source-based selection without saving it. When
-// the rebuilt image comes from the same commit and Dockerfile as the existing
-// one, the existing image is kept so running containers are not recreated.
+// BuildServiceChange makes the change's image available locally: it pulls a
+// selected image, or builds a source selection unless that build already exists.
+// The image a running network uses is never replaced.
 func (s *ComposeSandbox) BuildServiceChange(change *ServiceChange) error {
-	change.previousImage = ""
 	engineName := engine.Get()
 	if change.source.Image != "" {
-		// Make sure the image exists now, while any running network is still
-		// intact, rather than failing to pull it after the network is torn down.
 		return ensureImageAvailable(engineName, change.spec.name, change.source.Image)
 	}
-	tag := change.spec.tag(&change.source)
-	before := localImageID(engineName, tag)
-	var beforeCommit, beforeDockerfile string
-	if before != "" {
-		beforeCommit = imageSourceCommit(engineName, before)
-		beforeDockerfile = imageLabel(engineName, before, dockerfileLabel)
-	}
-	nonce, resolved := buildNonce(&change.source)
-	// An unchanged selection that already has an image can keep running it
-	// when the ref can't be checked or rebuilt (offline, no git, a private
-	// repo, ...); `algorand localnet reset --update` rebuilds it explicitly.
-	keepExisting := before != "" && !change.ChangesDefinition()
-	if keepExisting && !resolved {
-		logger.Warning(fmt.Sprintf("Unable to resolve %s at %s; using the existing local %s image. "+
-			"Run `algorand localnet reset --update` to rebuild it", change.source.Repo, change.source.Ref, change.spec.name))
+	if localImageID(engineName, change.spec.tag(&change.source)) != "" {
+		logger.Debug(fmt.Sprintf("The %s image for %s at %s is already built", change.spec.name, change.source.Repo, change.source.Ref))
 		return nil
 	}
-	if err := buildServiceSource(engineName, change.spec, &change.source, nonce); err != nil {
-		if keepExisting && localImageID(engineName, tag) == before {
-			logger.Warning(fmt.Sprintf("Failed to rebuild %s from source; using the existing local image. "+
-				"Run `algorand localnet reset --update` to try again", change.spec.name))
-			return nil
+	return buildServiceSource(engineName, change.spec, &change.source)
+}
+
+// RemoveReplacedImages removes the source images that applied changes no
+// longer use. It is best effort: an image still used by a container is kept.
+func (s *ComposeSandbox) RemoveReplacedImages(changes []*ServiceChange) {
+	for _, change := range changes {
+		if change.oldTag != "" && change.ChangesDefinition() {
+			removeImage(engine.Get(), change.oldTag)
 		}
-		return err
 	}
-	after := localImageID(engineName, tag)
-	if before == "" || after == before {
-		return nil
-	}
-	if beforeCommit != "" && beforeCommit == imageSourceCommit(engineName, after) &&
-		beforeDockerfile == change.spec.dockerfileHash() {
-		logger.Debug(fmt.Sprintf("%s source is unchanged at %s; keeping the existing image", change.spec.name, beforeCommit))
-		return restoreImage(engineName, before, after, tag)
-	}
-	change.previousImage = before
-	return nil
-}
-
-// RestorePreviousImage points the change's image tag back at the image its last
-// build replaced, so the existing network keeps running the same binaries.
-func (s *ComposeSandbox) RestorePreviousImage(change *ServiceChange) error {
-	if change.previousImage == "" {
-		return nil
-	}
-	engineName := engine.Get()
-	tag := change.spec.tag(&change.source)
-	if err := restoreImage(engineName, change.previousImage, localImageID(engineName, tag), tag); err != nil {
-		return err
-	}
-	change.previousImage = ""
-	return nil
-}
-
-// DiscardPreviousImage removes the image the change's last build replaced, once
-// the network no longer uses it. It is best effort: the image is only an
-// untagged leftover.
-func (s *ComposeSandbox) DiscardPreviousImage(change *ServiceChange) {
-	if change.previousImage == "" {
-		return
-	}
-	removeImage(engine.Get(), change.previousImage)
-	change.previousImage = ""
 }
 
 // removeImage removes a local image, ignoring failures (e.g. it is still in use).
@@ -455,20 +452,6 @@ func ensureImageAvailable(engineName, service, image string) error {
 	return err
 }
 
-// restoreImage retags previous as tag and removes the now-untagged rebuilt image.
-func restoreImage(engineName, previous, rebuilt, tag string) error {
-	if _, err := proc.Run([]string{engineName, "tag", previous, tag}, proc.Options{
-		BadReturnCodeErrorMessage: "Failed to restore the previous " + tag + " image",
-	}); err != nil {
-		return err
-	}
-	if rebuilt != "" && rebuilt != previous {
-		// Best effort: the rebuilt image is only a dangling duplicate now.
-		removeImage(engineName, rebuilt)
-	}
-	return nil
-}
-
 // localImageID returns the ID of a local image, or "" if it does not exist.
 func localImageID(engineName, tag string) string {
 	result, err := proc.Run([]string{engineName, "image", "inspect", tag, "--format", "{{.Id}}"}, proc.Options{StdoutOnly: true})
@@ -478,37 +461,10 @@ func localImageID(engineName, tag string) string {
 	return strings.TrimSpace(result.Output)
 }
 
-// imageLabel returns a label of a local image, or "" if it is unavailable.
-func imageLabel(engineName, image, label string) string {
-	result, err := proc.Run([]string{engineName, "image", "inspect", image,
-		"--format", `{{index .Config.Labels "` + label + `"}}`}, proc.Options{StdoutOnly: true})
-	if err != nil || result.ExitCode != 0 {
-		return ""
-	}
-	return strings.TrimSpace(result.Output)
-}
-
-// sourceCommitPath is where source images record the commit they were built from.
-const sourceCommitPath = "/usr/local/share/algorand/source-commit"
-
 var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// imageSourceCommit returns the git commit a local source image was built from,
-// or "" for images built before the commit was recorded.
-func imageSourceCommit(engineName, image string) string {
-	result, err := proc.Run([]string{engineName, "run", "--rm", "--entrypoint", "cat", image, sourceCommitPath}, proc.Options{StdoutOnly: true})
-	if err != nil || result.ExitCode != 0 {
-		return ""
-	}
-	commit := strings.TrimSpace(result.Output)
-	if !commitPattern.MatchString(commit) {
-		return ""
-	}
-	return commit
-}
-
-// ApplyServiceChanges commits one or more prepared selections, updating the
-// Compose definition once and leaving user edits elsewhere in it untouched.
+// ApplyServiceChanges saves prepared selections and updates their image
+// definitions in the Compose file, leaving user edits elsewhere in it untouched.
 func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 	if len(changes) == 0 {
 		return nil
@@ -528,63 +484,36 @@ func (s *ComposeSandbox) ApplyServiceChanges(changes []*ServiceChange) error {
 			}
 		}
 	}
-	sources := make([][]byte, len(changes))
-	for i, change := range changes {
+	if err := s.SaveServiceChanges(changes); err != nil {
+		return err
+	}
+	if composeExists {
+		return writeFileAtomic(s.ComposeFilePath(), []byte(updated), 0o644)
+	}
+	return nil
+}
+
+// SaveServiceChanges saves selections without touching the Compose file, for
+// callers that regenerate it (see WriteComposeFile).
+func (s *ComposeSandbox) SaveServiceChanges(changes []*ServiceChange) error {
+	for _, change := range changes {
+		path := s.sourcePath(change.spec.name)
 		if change.useDefault {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			*change.spec.source = nil
 			continue
 		}
 		data, err := json.MarshalIndent(change.source, "", "  ")
 		if err != nil {
 			return err
 		}
-		sources[i] = append(data, '\n')
-	}
-	// Write the compose file first, then the saved selections, restoring
-	// everything already written if a later write fails so the compose file and
-	// saved selections never disagree.
-	var rollbacks []func()
-	rollback := func(err error) error {
-		for i := len(rollbacks) - 1; i >= 0; i-- {
-			rollbacks[i]()
-		}
-		return err
-	}
-	if composeExists {
-		if err := writeFileAtomic(s.ComposeFilePath(), []byte(updated), 0o644); err != nil {
+		if err := writeFileAtomic(path, append(data, '\n'), 0o600); err != nil {
 			return err
 		}
-		rollbacks = append(rollbacks, func() { _ = writeFileAtomic(s.ComposeFilePath(), compose, 0o644) })
-	}
-	for i, change := range changes {
-		path := s.sourcePath(change.spec.name)
-		previous, readErr := os.ReadFile(path)
-		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return rollback(readErr)
-		}
-		if change.useDefault {
-			if readErr == nil {
-				if err := os.Remove(path); err != nil {
-					return rollback(err)
-				}
-				rollbacks = append(rollbacks, func() { _ = writeFileAtomic(path, previous, 0o600) })
-			}
-			continue
-		}
-		if err := writeFileAtomic(path, sources[i], 0o600); err != nil {
-			return rollback(err)
-		}
-		if readErr != nil {
-			rollbacks = append(rollbacks, func() { _ = os.Remove(path) })
-		} else {
-			rollbacks = append(rollbacks, func() { _ = writeFileAtomic(path, previous, 0o600) })
-		}
-	}
-	for _, change := range changes {
-		if change.useDefault {
-			*change.spec.source = nil
-		} else {
-			*change.spec.source = &change.source
-		}
+		source := change.source
+		*change.spec.source = &source
 	}
 	return nil
 }
@@ -610,85 +539,8 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// SourceRebuild records the images a RebuildSources call replaced under their
-// tags. A nil *SourceRebuild replaced nothing.
-type SourceRebuild struct {
-	engineName string
-	replaced   []replacedImage
-}
-
-type replacedImage struct{ tag, previous string }
-
-// RebuildSources refreshes all saved source refs. The build nonce (see
-// buildNonce) invalidates the clone layer when a moving ref has advanced, while
-// base dependencies stay cached. If a build fails, images already rebuilt are
-// restored. Callers must Restore the result if they don't go on to recreate the
-// network, or DiscardPrevious once it no longer uses the previous images.
-func (s *ComposeSandbox) RebuildSources() (*SourceRebuild, error) {
-	rebuild := &SourceRebuild{engineName: engine.Get()}
-	for _, spec := range s.sourceSpecs() {
-		if !spec.buildsImage() {
-			continue
-		}
-		tag := spec.tag(*spec.source)
-		before := localImageID(rebuild.engineName, tag)
-		nonce, _ := buildNonce(*spec.source)
-		if err := buildServiceSource(rebuild.engineName, spec, *spec.source, nonce); err != nil {
-			if restoreErr := rebuild.Restore(); restoreErr != nil {
-				logger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
-			}
-			return nil, err
-		}
-		if before != "" && localImageID(rebuild.engineName, tag) != before {
-			rebuild.replaced = append(rebuild.replaced, replacedImage{tag: tag, previous: before})
-		}
-	}
-	return rebuild, nil
-}
-
-// Restore points every rebuilt tag back at the image it had before the rebuild.
-func (r *SourceRebuild) Restore() error {
-	if r == nil {
-		return nil
-	}
-	var errs []error
-	for _, image := range r.replaced {
-		errs = append(errs, restoreImage(r.engineName, image.previous, localImageID(r.engineName, image.tag), image.tag))
-	}
-	r.replaced = nil
-	return errors.Join(errs...)
-}
-
-// ReplacedImages reports whether the rebuild replaced any existing image, so
-// failing to recreate the network would need a Restore.
-func (r *SourceRebuild) ReplacedImages() bool {
-	return r != nil && len(r.replaced) > 0
-}
-
-// DiscardPrevious removes the images the rebuild replaced (best effort).
-func (r *SourceRebuild) DiscardPrevious() {
-	if r == nil {
-		return
-	}
-	for _, image := range r.replaced {
-		removeImage(r.engineName, image.previous)
-	}
-	r.replaced = nil
-}
-
-// dockerfileLabel records which Dockerfile built a local source image, so images
-// built by an older CLI version can be detected.
-const dockerfileLabel = "org.algorand.localnet.dockerfile"
-
-func (spec sourceSpec) dockerfileHash() string {
-	hash := sha256.Sum256([]byte(spec.dockerfile))
-	return fmt.Sprintf("%x", hash[:12])
-}
-
 // EnsureSourceImages builds saved source selections whose local image is
-// missing for the given container engine, e.g. before switching engines, and
-// warns when an image was built from an older Dockerfile. Stale images are not
-// rebuilt automatically because replacing algod's image clears all chain state.
+// missing for the given container engine, e.g. before switching engines.
 func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 	for _, spec := range s.sourceSpecs() {
 		if !spec.buildsImage() {
@@ -696,15 +548,11 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		}
 		source := *spec.source
 		result, err := proc.Run([]string{engineName, "image", "inspect", spec.tag(source),
-			"--format", `{{index .Config.Labels "` + dockerfileLabel + `"}}`}, proc.Options{StdoutOnly: true})
+			"--format", "{{.Id}}"}, proc.Options{StdoutOnly: true})
 		if err != nil {
 			return err
 		}
 		if result.ExitCode == 0 {
-			if strings.TrimSpace(result.Output) != spec.dockerfileHash() {
-				logger.Warning(fmt.Sprintf("The local %s image was built by a different version of this CLI; "+
-					"run `algorand localnet reset --update` to rebuild it", spec.name))
-			}
 			continue
 		}
 		// Inspect also fails when the engine itself is unavailable; only build
@@ -712,8 +560,7 @@ func (s *ComposeSandbox) EnsureSourceImages(engineName string) error {
 		if err := ensureImageMissing(engineName, spec.tag(source), result.Output+result.Stderr); err != nil {
 			return err
 		}
-		nonce, _ := buildNonce(source)
-		if err := buildServiceSource(engineName, spec, source, nonce); err != nil {
+		if err := buildServiceSource(engineName, spec, source); err != nil {
 			return err
 		}
 	}
@@ -737,11 +584,10 @@ func ensureImageMissing(engineName, image, inspectOutput string) error {
 	return clierr.New("Unable to inspect the local %s image; is %s running?\n%s", image, engineName, output)
 }
 
-// buildNonce keys the clone layer (and so every later layer) of a source build.
-// It is derived from the commit the ref currently resolves to, so rebuilding an
-// unchanged ref reuses the build cache while a moved ref fetches and rebuilds.
-// If the ref can't be resolved locally (no git, private repo, ...), a unique
-// nonce forces a fresh fetch instead, and resolved is false.
+// buildNonce identifies what a ref currently resolves to, so building an
+// unchanged ref reuses the existing image while a moved ref gets a new one. If
+// the ref can't be resolved locally (no git, private repo, ...), a unique nonce
+// forces a fresh build instead, and resolved is false.
 func buildNonce(source *ServiceSource) (nonce string, resolved bool) {
 	if commitPattern.MatchString(source.Ref) {
 		return source.Ref, true
@@ -768,7 +614,7 @@ func buildNonce(source *ServiceSource) (nonce string, resolved bool) {
 	return fmt.Sprintf("%d", time.Now().UnixNano()), false
 }
 
-func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSource, nonce string) error {
+func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSource) error {
 	dir, err := os.MkdirTemp("", "algorand-"+spec.name+"-build-")
 	if err != nil {
 		return err
@@ -782,57 +628,17 @@ func buildServiceSource(engineName string, spec sourceSpec, source *ServiceSourc
 	if spec.name == "algod" {
 		prefix = "ALGOD"
 	}
+	// The build key invalidates the clone layer (and every later one) when the
+	// ref has moved, while base dependencies stay cached.
+	nonce := source.Build
+	if nonce == "" {
+		nonce = fmt.Sprintf("%d", time.Now().UnixNano())
+	}
 	_, err = proc.Run([]string{engineName, "build", "--tag", spec.tag(source),
-		"--label", dockerfileLabel + "=" + spec.dockerfileHash(),
 		"--build-arg", prefix + "_REPO=" + source.Repo,
 		"--build-arg", prefix + "_REF=" + source.Ref,
 		"--build-arg", "BUILD_NONCE=" + nonce, dir}, proc.Options{
 		StdoutLogLevel: log.Info, BadReturnCodeErrorMessage: "Failed to build " + spec.name + " from source",
 	})
 	return err
-}
-
-// SnapshotConfiguration records the LocalNet's generated and saved
-// configuration files. The returned function puts every one of them back as it
-// was (removing files that did not exist), so a start that fails partway
-// leaves the compose file, saved selections and network settings in agreement.
-func (s *ComposeSandbox) SnapshotConfiguration() (restore func() error, err error) {
-	paths := []string{
-		s.ComposeFilePath(), s.ConduitFilePath(), s.AlgodConfigFilePath(),
-		s.AlgodNetworkTemplateFilePath(), s.networkSettingsPath(),
-	}
-	for _, spec := range s.sourceSpecs() {
-		paths = append(paths, s.sourcePath(spec.name))
-	}
-	type saved struct {
-		data   []byte
-		mode   os.FileMode
-		exists bool
-	}
-	files := make([]saved, len(paths))
-	for i, path := range paths {
-		info, statErr := os.Stat(path)
-		if errors.Is(statErr, os.ErrNotExist) {
-			continue
-		}
-		if statErr != nil {
-			return nil, statErr
-		}
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return nil, readErr
-		}
-		files[i] = saved{data: data, mode: info.Mode().Perm(), exists: true}
-	}
-	return func() error {
-		var errs []error
-		for i, path := range paths {
-			if files[i].exists {
-				errs = append(errs, writeFileAtomic(path, files[i].data, files[i].mode))
-			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				errs = append(errs, err)
-			}
-		}
-		return errors.Join(errs...)
-	}, nil
 }

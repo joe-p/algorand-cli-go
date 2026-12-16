@@ -14,7 +14,7 @@ ARG BUILD_NONCE
 RUN test -n "$BUILD_NONCE" && git init /src && git -C /src remote add origin "$ALGOD_REPO" && \
     git -C /src fetch --depth=1 -- origin "$ALGOD_REF" && \
     git -C /src checkout --detach FETCH_HEAD && \
-    git -C /src rev-parse HEAD > /source-commit && cat /source-commit
+    git -C /src rev-parse HEAD
 WORKDIR /src
 # Different refs can require different toolchains; use the checkout's pin.
 RUN GO_VERSION="$(./scripts/get_golang_version.sh)" && \
@@ -43,8 +43,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     chown -R algorand:algorand /algod
 COPY --chown=algorand:algorand --from=builder /runtime/bin/ /node/bin/
 COPY --chown=algorand:algorand --from=builder /runtime/run/ /node/run/
-# Lets the CLI tell whether a rebuild of a moving ref changed the source.
-COPY --from=builder /source-commit /usr/local/share/algorand/source-commit
 EXPOSE 8080 7833 4160 9100
 WORKDIR /algod
 CMD ["/node/run/run.sh"]

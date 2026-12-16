@@ -118,6 +118,8 @@ func TestLocalnetServiceSourceCombinations(t *testing.T) {
 					t.Errorf("source Compose definition not up to date: %v, %v", status, err)
 				}
 				env.MockRunningLocalnet("sandbox_test")
+				// A moved ref makes --update rebuild.
+				moveRemoteRef(env)
 				args := []string{"localnet", "reset"}
 				if update {
 					args = append(args, "--update")
@@ -198,11 +200,8 @@ func TestLocalnetSourceBuildFailureIsAtomic(t *testing.T) {
 	env.MockNoRunningLocalnet()
 	env.MockHealthSuccess()
 	env.WriteLatestCompose("sandbox")
-	sb, err := sandbox.Open("sandbox", env.AppConfigDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.Proc.Set("docker build --tag "+sb.SourceImageTag("indexer", sandbox.DefaultIndexerRepo, "feature/test"), nil, 1)
+	// algod builds first and succeeds; the indexer build then fails.
+	env.Proc.Set("docker build", nil, 0, func() { env.Proc.BadExit("docker build") })
 	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"},"indexerSource":{"ref":"feature/test"}}`)
 	result := env.Invoke("", "localnet", "start", "--config", path)
 	assertExitCode(t, result, 1)
@@ -240,45 +239,4 @@ func TestLocalnetCustomImageStillChecksDefaultImages(t *testing.T) {
 	assertExitCode(t, result, 0)
 	assertContains(t, result.Output, "indexer has a new version available")
 	assertNotContains(t, result.Output, "algod has a new version available")
-}
-
-func TestLocalnetWarnsOnStaleSourceImage(t *testing.T) {
-	// Images from an older Dockerfile, and images built before labelling existed.
-	for _, label := range []string{"stale", "<no value>"} {
-		t.Run(label, func(t *testing.T) {
-			env := setupLocalnet(t)
-			env.MockNoRunningLocalnet()
-			env.MockHealthSuccess()
-			path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
-			assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
-			env.Proc.Set("docker image inspect", []string{label}, 0)
-			result := env.Invoke("", "localnet", "start", "--name", "test")
-			assertExitCode(t, result, 0)
-			assertContains(t, result.Output, "local algod image was built by a different version of this CLI")
-			if len(sourceBuilds(env)) != 1 {
-				t.Error("stale image was rebuilt without `reset --update`")
-			}
-		})
-	}
-}
-
-func TestLocalnetCurrentSourceImageDoesNotWarn(t *testing.T) {
-	env := setupLocalnet(t)
-	env.MockNoRunningLocalnet()
-	env.MockHealthSuccess()
-	path := localnetConfigFile(env, `{"algodSource":{"ref":"feature/test"}}`)
-	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "test", "--config", path), 0)
-	var label string
-	for _, arg := range sourceBuilds(env)[0].Command {
-		if strings.HasPrefix(arg, "org.algorand.localnet.dockerfile=") {
-			label = strings.TrimPrefix(arg, "org.algorand.localnet.dockerfile=")
-		}
-	}
-	if label == "" {
-		t.Fatal("source build was not labelled with its Dockerfile")
-	}
-	env.Proc.Set("docker image inspect", []string{label}, 0)
-	result := env.Invoke("", "localnet", "start", "--name", "test")
-	assertExitCode(t, result, 0)
-	assertNotContains(t, result.Output, "built by a different version")
 }
