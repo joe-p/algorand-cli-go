@@ -72,3 +72,30 @@ func TestProjectNameIsPerDirectory(t *testing.T) {
 		t.Errorf("unexpected project name %s", a.ProjectName())
 	}
 }
+
+func TestComposeFileWithPreHashProjectNameIsUpToDate(t *testing.T) {
+	s := &ComposeSandbox{Name: BaseName, Directory: filepath.Join(t.TempDir(), BaseName)}
+	if err := os.Mkdir(s.Directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if s.ProjectName() == s.legacyProjectName() {
+		t.Fatal("expected a LocalNet outside the default config directory to get a hashed project name")
+	}
+	for path, content := range map[string]string{
+		s.ComposeFilePath():              s.yamlWithProjectName(s.legacyProjectName()),
+		s.AlgodConfigFilePath():          ConfigJSON(),
+		s.AlgodNetworkTemplateFilePath(): AlgodNetworkTemplate(),
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, err := s.ComposeFileStatus()
+	if err != nil || status != UpToDate {
+		t.Errorf("status = %v, %v; want UpToDate", status, err)
+	}
+	// Containers keep running under the name the compose file declares.
+	if got := s.ProjectName(); got != s.legacyProjectName() {
+		t.Errorf("ProjectName() = %s, want %s", got, s.legacyProjectName())
+	}
+}

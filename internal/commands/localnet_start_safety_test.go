@@ -18,18 +18,17 @@ func TestLocalnetFailedStartRestoresRebuiltImage(t *testing.T) {
 	t.Run("declined stop of another LocalNet", func(t *testing.T) {
 		env, path := prepareRebuiltSource(t, commitB)
 		env.MockRunningLocalnet("sandbox_bar")
-		// Accept the rebuild prompt, decline stopping the other LocalNet.
-		answers := []bool{true, false}
-		env.ConfirmFunc = func(string) bool {
-			answer := answers[0]
-			answers = answers[1:]
-			return answer
-		}
+		// Declining to stop the other LocalNet is asked before building, so
+		// nothing is built and no image needs restoring.
+		env.ConfirmFunc = func(string) bool { return false }
 		if result := env.Invoke("", "localnet", "start", "--name", "foo", "--config", path); result.ExitCode == 0 {
 			t.Fatal("expected start to fail")
 		}
-		if !restoredPreviousImage(env) {
-			t.Errorf("previous image was not restored: %v", env.Proc.Commands())
+		if builds := sourceBuilds(env); len(builds) != 0 {
+			t.Errorf("built before asking to stop the other LocalNet: %v", builds)
+		}
+		if restoredPreviousImage(env) {
+			t.Errorf("restored an image although nothing was built: %v", env.Proc.Commands())
 		}
 	})
 	t.Run("failed stop of another LocalNet", func(t *testing.T) {

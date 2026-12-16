@@ -221,8 +221,31 @@ func (s *ComposeSandbox) AlgodNetworkTemplateFilePath() string {
 // names. LocalNets in the default config directory keep the Python CLI's names.
 // Others get a hash of their directory, so LocalNets with the same name in
 // different directories don't share a project or containers.
+//
+// An existing compose file's declared name wins, so a LocalNet created before
+// the directory hash was added (or still running under its old name) keeps
+// working until its configuration is regenerated.
 func (s *ComposeSandbox) ProjectName() string {
-	name := "algorand_" + s.Name
+	if name := s.declaredProjectName(); name != "" {
+		return name
+	}
+	return s.defaultProjectName()
+}
+
+// HasCurrentProjectName reports whether the compose file (if any) uses the
+// project name this CLI would write, rather than one from before names were
+// hashed by directory.
+func (s *ComposeSandbox) HasCurrentProjectName() bool {
+	return s.ProjectName() == s.defaultProjectName()
+}
+
+// legacyProjectName is the project name used before names were hashed by directory.
+func (s *ComposeSandbox) legacyProjectName() string {
+	return "algorand_" + s.Name
+}
+
+func (s *ComposeSandbox) defaultProjectName() string {
+	name := s.legacyProjectName()
 	if SameDirectory(filepath.Dir(s.Directory), conf.AppConfigDir()) {
 		return name
 	}
@@ -230,8 +253,26 @@ func (s *ComposeSandbox) ProjectName() string {
 	return name + "_" + hex.EncodeToString(sum[:4])
 }
 
+var composeNamePattern = regexp.MustCompile(`(?m)^name:\s*"?([^"\s]+)"?\s*$`)
+
+// declaredProjectName returns the top-level name in the existing compose file, if any.
+func (s *ComposeSandbox) declaredProjectName() string {
+	content, err := os.ReadFile(s.ComposeFilePath())
+	if err != nil {
+		return ""
+	}
+	if match := composeNamePattern.FindSubmatch(content); match != nil {
+		return string(match[1])
+	}
+	return ""
+}
+
 func (s *ComposeSandbox) latestYAML() string {
-	compose := DockerComposeYAML(s.ProjectName())
+	return s.yamlWithProjectName(s.defaultProjectName())
+}
+
+func (s *ComposeSandbox) yamlWithProjectName(projectName string) string {
+	compose := DockerComposeYAML(projectName)
 	for _, spec := range s.sourceSpecs() {
 		compose = strings.Replace(compose, "    image: "+spec.image, spec.imageDefinition(), 1)
 	}
@@ -282,13 +323,10 @@ func FromEnvironment() (*ComposeSandbox, error) {
 	}
 	configFiles, _ := data[0]["ConfigFiles"].(string)
 	configFile, _, _ := strings.Cut(configFiles, ",")
+	// Use the compose file's directory as is: rebuilding it from the name would
+	// point at a different directory when it isn't named sandbox*.
 	configDir := filepath.Dir(configFile)
-	fullName := filepath.Base(configDir)
-	name := strings.TrimPrefix(fullName, BaseName+"_")
-	s, err := newComposeSandbox(name, filepath.Dir(configDir), false)
-	if err != nil {
-		return nil, err
-	}
+	s := &ComposeSandbox{Name: filepath.Base(configDir), Directory: configDir}
 	s.loadConfiguration()
 	return s, nil
 }
@@ -397,7 +435,11 @@ func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 	if err != nil {
 		return OutOfDate, err
 	}
-	if contents[0] == s.latestYAML() && contents[1] == ConfigJSON() && reflect.DeepEqual(current, latest) {
+	// A compose file written before project names were hashed by directory is
+	// still current; treating it as stale would force a reset (and lose chain
+	// state) just to rename the project.
+	composeCurrent := contents[0] == s.latestYAML() || contents[0] == s.yamlWithProjectName(s.legacyProjectName())
+	if composeCurrent && contents[1] == ConfigJSON() && reflect.DeepEqual(current, latest) {
 		return UpToDate, nil
 	}
 	return OutOfDate, nil

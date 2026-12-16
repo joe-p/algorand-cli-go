@@ -231,14 +231,19 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// Older LocalNets may have a compose file but no network template. Network
 	// settings are compared with and applied to the template, so ask for a
 	// reset (which regenerates it) rather than failing on a missing file.
+	templateFix := "run `algorand localnet reset` to regenerate its configuration"
+	if hasName {
+		templateFix = "restore the file, or delete the directory to recreate this LocalNet"
+	}
+	// A malformed template would otherwise surface as a bare JSON decode error.
+	templateErr := func(err error) error {
+		return clierr.New("Unable to apply devMode/vFuture to %s: %v; %s",
+			sb.AlgodNetworkTemplateFilePath(), err, templateFix)
+	}
 	if hasSettings && status != sandbox.Missing {
 		if _, statErr := os.Stat(sb.AlgodNetworkTemplateFilePath()); errors.Is(statErr, os.ErrNotExist) {
-			fix := "run `algorand localnet reset` to regenerate its configuration"
-			if hasName {
-				fix = "restore the file, or delete the directory to recreate this LocalNet"
-			}
 			return clierr.New("LocalNet in %s has no algod_network_template.json, which is needed to apply "+
-				"devMode/vFuture; %s", sb.Directory, fix)
+				"devMode/vFuture; %s", sb.Directory, templateFix)
 		}
 	}
 	baseSettings := settings
@@ -262,12 +267,12 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if hasSettings {
 			settingsChanged, err := sb.NetworkSettingsChanged(settings)
 			if err != nil {
-				return err
+				return templateErr(err)
 			}
 			baseChanged := settingsChanged
 			if settingsChanged && devOverride != nil {
 				if baseChanged, err = sb.NetworkSettingsChanged(baseSettings); err != nil {
-					return err
+					return templateErr(err)
 				}
 			}
 			if baseChanged {
@@ -304,6 +309,32 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 		// Declining still starts LocalNet, keeping the existing network.
 		resetRequired = restart
+	}
+
+	// Check for running (including legacy) LocalNets before any slow source
+	// build, so an error here doesn't come after minutes of building.
+	active, err := sandbox.FromEnvironment()
+	if err != nil {
+		return err
+	}
+	// Ask now, but only stop the other LocalNet once this one's configuration
+	// has been applied, so a failure before then leaves it running. A failure
+	// after stopping it restarts it.
+	// Another LocalNet (including one with the same name in another config
+	// directory) uses the same ports, so it has to be stopped first.
+	stopActive := active != nil && !sandbox.SameDirectory(active.Directory, sb.Directory)
+	if stopActive {
+		localnetLogger.Debug("LocalNet is already running.")
+		stop := force
+		if !force {
+			stop, err = prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
+			if err != nil {
+				return err
+			}
+		}
+		if !stop {
+			return clierr.New("LocalNet is already running. Please stop it first")
+		}
 	}
 
 	// A build can move an existing tag to a new image, and the steps below
@@ -381,29 +412,6 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 
-	active, err := sandbox.FromEnvironment()
-	if err != nil {
-		return err
-	}
-	// Ask now, but only stop the other LocalNet once this one's configuration
-	// has been applied, so a failure before then leaves it running. A failure
-	// after stopping it restarts it.
-	// Another LocalNet (including one with the same name in another config
-	// directory) uses the same ports, so it has to be stopped first.
-	stopActive := active != nil && !sandbox.SameDirectory(active.Directory, sb.Directory)
-	if stopActive {
-		localnetLogger.Debug("LocalNet is already running.")
-		stop := force
-		if !force {
-			stop, err = prompt.Confirm("This will stop any running Algorand LocalNet instance. Are you sure?", true)
-			if err != nil {
-				return err
-			}
-		}
-		if !stop {
-			return clierr.New("LocalNet is already running. Please stop it first")
-		}
-	}
 	if err := sb.EnsureDirectory(); err != nil {
 		return err
 	}
@@ -449,7 +457,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 
 	if hasSettings {
 		if err := sb.SetNetworkSettings(settings); err != nil {
-			return err
+			return templateErr(err)
 		}
 		if devOnlyChange && !resetRequired {
 			localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(*settings.DevMode)))
@@ -482,13 +490,19 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 				localnetLogger.Info(fmt.Sprintf("Refreshed 'DevMode' flag to '%s'", boolLabel(devMode)))
 			}
 			if !resetRequired && status != sandbox.Missing {
-				restart := force
+				// --force skips the prompt, but only an explicit --dev/--no-dev
+				// approves recreating the network; the implied default must
+				// not wipe chain state unasked.
+				restart := force && devOverride != nil
 				if !force {
 					restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
 						"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(devMode)), true)
 					if err != nil {
 						return err
 					}
+				}
+				if !restart && force {
+					localnetLogger.Info(fmt.Sprintf("Not restarting LocalNet; the next `algorand localnet reset` will apply 'DevMode' flag set to '%s'", boolLabel(devMode)))
 				}
 				// Declining still starts LocalNet, keeping the existing network.
 				resetRequired = restart
@@ -570,7 +584,10 @@ func runReset(update bool, configPath string, check bool) error {
 		if err := downAfterRebuild(sb, rebuild); err != nil {
 			return err
 		}
-		if status != sandbox.UpToDate {
+		// Also rewrite a compose file that still uses the project name from
+		// before names were hashed by directory; the old containers were
+		// removed above.
+		if status != sandbox.UpToDate || !sb.HasCurrentProjectName() {
 			localnetLogger.Info("Syncing LocalNet configuration")
 			if err := sb.WriteComposeFile(); err != nil {
 				return err

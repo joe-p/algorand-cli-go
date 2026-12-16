@@ -147,8 +147,10 @@ diagnostic if it is missing.
 
 Including a repo/ref selection in `--config` builds that service's image before starting LocalNet. Omitted services and
 toggle-only configurations reuse their existing images. Builds run entirely in the configured container engine,
-using embedded Dockerfiles and the selected checkouts' Go toolchain versions and runtime scripts. No host Git or Go
-installation is needed. Repositories must be accessible from inside the build without host credentials;
+using embedded Dockerfiles and the selected checkouts' Go toolchain versions and runtime scripts. No host Go
+installation is needed. Host Git is optional: when it's available, `localnet start --config` uses `git ls-remote` to
+notice that a branch has moved and rebuild from its tip. Without it, an existing image for the same selection is kept,
+and `localnet reset --update` rebuilds it. Repositories must be accessible from inside the build without host credentials;
 private-repository authentication is not currently configured. Only build repositories you trust: their build
 scripts run inside the container build.
 
@@ -159,7 +161,7 @@ need the original JSON file:
 ```sh
 algorand localnet start --name foo
 
-# Rebuild using the file's current settings and remote branch tip:
+# Rebuild using the file's current settings and remote branch tip (requires host Git to detect a moved branch):
 algorand localnet start --name foo --config config.json
 ```
 
@@ -226,6 +228,9 @@ against the reference test-suite's approval files (copied into `internal/testsup
   command to change the engine, since the latter doesn't exist here.
 - `localnet logs`: in Python, `-f` is declared as the *off* switch of `--follow/-f`. Here `-f` means `--follow`.
 - `localnet config` without an engine shows a simple numbered prompt rather than an arrow-key picker.
+- `localnet config` only regenerates the compose configuration of the default LocalNet when restarting it on the new
+  engine. Named LocalNets keep their (possibly hand-edited) configuration; run `algorand localnet reset --update` to
+  regenerate it.
 - `localnet <subcommand> --help` and usage errors are handled without a container engine. Click runs the engine
   checks first.
 - `goal`'s stdout and stderr are passed through unchanged as they're produced (so prompts without a trailing newline
