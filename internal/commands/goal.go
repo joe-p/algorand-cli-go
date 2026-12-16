@@ -86,6 +86,12 @@ func runGoal(console, interactive bool, goalArgs []string) error {
 	if err != nil {
 		return err
 	}
+	// Prefer the running container's name: a LocalNet started by an older
+	// version may use a different project name than ProjectName.
+	containerName := sb.ProjectName() + "_algod"
+	if len(ps) == 1 && ps[0].Name() != "" {
+		containerName = ps[0].Name()
+	}
 	if !(len(ps) == 1 && ps[0].State() == "running") {
 		goalLogger.Info("LocalNet isn't running")
 		if err := sb.Up(); err != nil {
@@ -94,7 +100,6 @@ func runGoal(console, interactive bool, goalArgs []string) error {
 	}
 
 	var result proc.Result
-	containerName := "algorand_" + sb.Name + "_algod"
 	if console {
 		if len(goalArgs) > 0 {
 			goalLogger.Warning("--console opens an interactive shell, remaining arguments are being ignored")

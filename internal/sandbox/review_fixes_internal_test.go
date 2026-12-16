@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,5 +51,24 @@ func TestEffectiveNetworkSettingsDoesNotInferVFuture(t *testing.T) {
 	}
 	if effective.VFuture == nil || !*effective.VFuture {
 		t.Error("saved vFuture was not kept")
+	}
+}
+
+func TestProjectNameIsPerDirectory(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	defaultSandbox, err := newComposeSandbox("foo", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultSandbox.ProjectName(); got != "algorand_sandbox_foo" {
+		t.Errorf("default config directory project name = %s, want algorand_sandbox_foo", got)
+	}
+	a, _ := newComposeSandbox("foo", t.TempDir(), false)
+	b, _ := newComposeSandbox("foo", t.TempDir(), false)
+	if a.ProjectName() == b.ProjectName() || a.ProjectName() == defaultSandbox.ProjectName() {
+		t.Errorf("same-named LocalNets share a project name: %s, %s", a.ProjectName(), b.ProjectName())
+	}
+	if !strings.HasPrefix(a.ProjectName(), "algorand_sandbox_foo_") {
+		t.Errorf("unexpected project name %s", a.ProjectName())
 	}
 }

@@ -3,6 +3,7 @@ package commands_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,15 +18,19 @@ func TestLocalnetResetIgnoresDownFailureWithoutRebuild(t *testing.T) {
 	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)
 }
 
-func TestLocalnetStartRejectsSameNameInAnotherDirectory(t *testing.T) {
+func TestLocalnetSameNameInAnotherDirectoryUsesSeparateProject(t *testing.T) {
 	env := setupLocalnet(t)
 	env.MockHealthSuccess()
 	env.MockRunningLocalnet("sandbox")
 	customDir := t.TempDir()
-	result := env.Invoke("", "localnet", "start", "--config-dir", customDir, "--force")
-	assertExitCode(t, result, 1)
-	assertContains(t, result.Output, "is already running from")
-	assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--config-dir", customDir, "--force"), 0)
+	// The default LocalNet uses the same ports, so it is stopped first.
+	assertRan(t, env, "docker compose stop", true)
+	compose := env.ReadFile(filepath.Join(customDir, "sandbox", "docker-compose.yml"))
+	if strings.Contains(compose, `name: "algorand_sandbox"`+"\n") {
+		t.Errorf("LocalNet in another directory reuses the default project name:\n%s", compose)
+	}
+	assertContains(t, compose, `name: "algorand_sandbox_`)
 }
 
 func TestLocalnetSourceTagStableAcrossSymlinkedConfigDir(t *testing.T) {

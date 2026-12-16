@@ -388,13 +388,9 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// Ask now, but only stop the other LocalNet once this one's configuration
 	// has been applied, so a failure before then leaves it running. A failure
 	// after stopping it restarts it.
-	if active != nil && sandbox.FullName(name) == active.Name && !sandbox.SameDirectory(active.Directory, sb.Directory) {
-		// LocalNets with the same name share a Compose project and container
-		// names, so starting this one would take over the running containers.
-		return clierr.New("LocalNet '%s' is already running from %s; LocalNets with the same name share containers, "+
-			"so stop it with `algorand localnet stop` before starting the one in %s", active.Name, active.Directory, sb.Directory)
-	}
-	stopActive := active != nil && sandbox.FullName(name) != active.Name
+	// Another LocalNet (including one with the same name in another config
+	// directory) uses the same ports, so it has to be stopped first.
+	stopActive := active != nil && !sandbox.SameDirectory(active.Directory, sb.Directory)
 	if stopActive {
 		localnetLogger.Debug("LocalNet is already running.")
 		stop := force

@@ -3,6 +3,8 @@
 package sandbox
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +125,7 @@ func (s ServiceInfo) str(key string) string {
 
 func (s ServiceInfo) Service() string { return s.str("Service") }
 func (s ServiceInfo) State() string   { return s.str("State") }
+func (s ServiceInfo) Name() string    { return s.str("Name") }
 
 // ComposeSandbox is a LocalNet docker compose project in a directory.
 type ComposeSandbox struct {
@@ -214,8 +217,21 @@ func (s *ComposeSandbox) AlgodNetworkTemplateFilePath() string {
 	return filepath.Join(s.Directory, "algod_network_template.json")
 }
 
+// ProjectName returns the Compose project name, which also prefixes container
+// names. LocalNets in the default config directory keep the Python CLI's names.
+// Others get a hash of their directory, so LocalNets with the same name in
+// different directories don't share a project or containers.
+func (s *ComposeSandbox) ProjectName() string {
+	name := "algorand_" + s.Name
+	if SameDirectory(filepath.Dir(s.Directory), conf.AppConfigDir()) {
+		return name
+	}
+	sum := sha256.Sum256([]byte(resolveDirectory(s.Directory)))
+	return name + "_" + hex.EncodeToString(sum[:4])
+}
+
 func (s *ComposeSandbox) latestYAML() string {
-	compose := DockerComposeYAML("algorand_" + s.Name)
+	compose := DockerComposeYAML(s.ProjectName())
 	for _, spec := range s.sourceSpecs() {
 		compose = strings.Replace(compose, "    image: "+spec.image, spec.imageDefinition(), 1)
 	}
