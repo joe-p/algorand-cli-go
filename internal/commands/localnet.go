@@ -246,7 +246,14 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 				return err
 			}
 			if settingsChanged {
-				if localnetConfig != nil {
+				vFutureChanged := false
+				if settings.VFuture != nil {
+					vFutureChanged, err = sb.NetworkSettingsChanged(sandbox.NetworkSettings{VFuture: settings.VFuture})
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+				}
+				if localnetConfig != nil || vFutureChanged {
 					resetReasons = append(resetReasons, "devMode/vFuture")
 				} else {
 					devOnlyChange = true
@@ -263,8 +270,12 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 
 	resetRequired := len(resetReasons) > 0
 	if resetRequired && !force {
-		confirmed, err := prompt.Confirm(fmt.Sprintf("Changing LocalNet %s requires recreating the network and clearing all chain state. Continue?",
-			strings.Join(resetReasons, ", ")), true)
+		effect := "recreating the network and clearing all chain state"
+		if servicesChanged && hasName {
+			effect = "regenerating docker-compose.yml, recreating the network, and clearing all chain state"
+		}
+		confirmed, err := prompt.Confirm(fmt.Sprintf("Changing LocalNet %s requires %s. Continue?",
+			strings.Join(resetReasons, ", "), effect), true)
 		if err != nil {
 			return err
 		}
@@ -277,7 +288,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		if settings.DevMode != nil {
 			desiredDevMode = *settings.DevMode
 		}
-		restart := force && devOverride != nil
+		restart := force
 		if !force {
 			restart, err = prompt.Confirm(fmt.Sprintf("Would you like to restart 'LocalNet' to apply 'DevMode' flag set to '%s'? "+
 				"Otherwise, the next `algorand localnet reset` will restart with the new flag", boolLabel(desiredDevMode)), true)

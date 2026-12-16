@@ -1,10 +1,12 @@
 package sandbox
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -17,6 +19,25 @@ type LocalnetConfig struct {
 	ConduitSource *ServiceSource `json:"conduitSource,omitempty"`
 	DevMode       *bool          `json:"devMode,omitempty"`
 	VFuture       *bool          `json:"vFuture,omitempty"`
+}
+
+func decodeStrictObject(raw json.RawMessage, allowed []string) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		return nil, fmt.Errorf("expected a JSON object")
+	}
+	for key, val := range fields {
+		if !slices.Contains(allowed, key) {
+			return nil, fmt.Errorf("unknown field %q", key)
+		}
+		if bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
+			return nil, fmt.Errorf("%s must not be null", key)
+		}
+	}
+	return fields, nil
 }
 
 // ReadLocalnetConfig validates the file before any LocalNet is changed. The
@@ -32,14 +53,24 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 	invalid := func(err error) (*LocalnetConfig, error) {
 		return nil, fmt.Errorf("invalid LocalNet config %q: %w", path, err)
 	}
-	var config LocalnetConfig
+	var raw json.RawMessage
 	decoder := json.NewDecoder(file)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&config); err != nil {
+	if err := decoder.Decode(&raw); err != nil {
 		return invalid(err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return invalid(fmt.Errorf("expected a single JSON object"))
+	}
+	fields, err := decodeStrictObject(raw, []string{"name", "algodSource", "indexerSource", "conduitSource", "devMode", "vFuture"})
+	if err != nil {
+		return invalid(err)
+	}
+	if len(fields) == 0 {
+		return invalid(fmt.Errorf("config must contain name, algodSource, indexerSource, conduitSource, devMode, or vFuture"))
+	}
+	var config LocalnetConfig
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return invalid(err)
 	}
 	for _, service := range []struct {
 		name   string
@@ -52,8 +83,15 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 		if service.source == nil {
 			continue
 		}
-		if service.source.Image != "" {
-			if service.source.Repo != "" || service.source.Ref != "" {
+		srcFields, err := decodeStrictObject(fields[service.name], []string{"repo", "ref", "image"})
+		if err != nil {
+			return invalid(fmt.Errorf("%s: %w", service.name, err))
+		}
+		_, hasImage := srcFields["image"]
+		_, hasRepo := srcFields["repo"]
+		_, hasRef := srcFields["ref"]
+		if hasImage {
+			if hasRepo || hasRef {
 				return invalid(fmt.Errorf("%s.image cannot be combined with repo or ref", service.name))
 			}
 			if err := validateServiceImage(service.source.Image); err != nil {
@@ -61,22 +99,19 @@ func ReadLocalnetConfig(path string) (*LocalnetConfig, error) {
 			}
 			continue
 		}
-		if service.source.Repo == "" && service.source.Ref == "" {
+		if !hasRepo && !hasRef {
 			return invalid(fmt.Errorf("%s must contain repo or ref, or image", service.name))
 		}
-		if service.source.Repo != "" {
+		if hasRepo {
 			if err := validateSourceText(service.name+".repo", service.source.Repo); err != nil {
 				return invalid(err)
 			}
 		}
-		if service.source.Ref != "" {
+		if hasRef {
 			if err := validateSourceText(service.name+".ref", service.source.Ref); err != nil {
 				return invalid(err)
 			}
 		}
-	}
-	if config.Name == nil && config.AlgodSource == nil && config.IndexerSource == nil && config.ConduitSource == nil && config.DevMode == nil && config.VFuture == nil {
-		return invalid(fmt.Errorf("config must contain name, algodSource, indexerSource, conduitSource, devMode, or vFuture"))
 	}
 	return &config, nil
 }

@@ -7,13 +7,13 @@ ARG SOURCE_REPO
 ARG SOURCE_REF
 ARG BUILD_NONCE
 RUN test -n "$BUILD_NONCE" && git init /src && \
-    git -C /src remote add origin "$SOURCE_REPO" && \
+    git -C /src remote add -- origin "$SOURCE_REPO" && \
     git -C /src fetch --depth=1 -- origin "$SOURCE_REF" && \
     git -C /src checkout --detach FETCH_HEAD && \
     git -C /src rev-parse HEAD
 WORKDIR /src
 # Since Go 1.21 a "go 1.N" directive means 1.N.0, which is the release download name.
-RUN GO_VERSION="$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' go.mod)" && \
+RUN GO_VERSION="$(awk '$1 == "toolchain" && $2 ~ /^go[0-9]/ { sub(/^go/, "", $2); print $2 }' go.mod)" && \
     if [ -z "$GO_VERSION" ]; then GO_VERSION="$(awk '$1 == "go" { print $2 }' go.mod)"; fi && \
     test -n "$GO_VERSION" && \
     case "$GO_VERSION" in \

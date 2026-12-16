@@ -85,7 +85,7 @@ var localnetNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // ValidateLocalnetName checks that a named LocalNet can safely be used as a directory name and Compose project suffix.
 func ValidateLocalnetName(name string) error {
 	if !localnetNamePattern.MatchString(name) {
-		return fmt.Errorf("name %q must contain only lowercase letters, digits, underscores, and hyphens and start with a lowercase letter or digit", name)
+		return clierr.New("name %q must contain only lowercase letters, digits, underscores, and hyphens and start with a lowercase letter or digit", name)
 	}
 	return nil
 }
@@ -201,7 +201,12 @@ func New(name, configPath string) (*ComposeSandbox, error) {
 }
 
 // ValidateConfiguration reports malformed saved source or network settings metadata.
-func (s *ComposeSandbox) ValidateConfiguration() error { return s.configErr }
+func (s *ComposeSandbox) ValidateConfiguration() error {
+	if s.configErr != nil {
+		return clierr.New("%s", s.configErr)
+	}
+	return nil
+}
 
 func (s *ComposeSandbox) ComposeFilePath() string {
 	return filepath.Join(s.Directory, "docker-compose.yml")
@@ -487,8 +492,17 @@ func (s *ComposeSandbox) Pull() error {
 	if s.IndexerSource != nil && s.Source != nil {
 		return nil
 	}
-	logger.Debug("Image version cache reset")
-	updateImageVersionCache(imageVersionCache{})
+	state, ok := getImageVersionCache()
+	if s.IndexerSource == nil {
+		state.IndexerOutdated = false
+	}
+	if s.Source == nil {
+		state.AlgodOutdated = false
+	}
+	if ok || (s.IndexerSource == nil && s.Source == nil) {
+		logger.Debug("Image version cache reset")
+		updateImageVersionCache(state)
+	}
 	return nil
 }
 
@@ -603,7 +617,9 @@ func (s *ComposeSandbox) CheckForNewImageVersions(force bool) {
 		if checkAlgod {
 			state.AlgodOutdated = !IsImageUpToDate(AlgorandImage)
 		}
-		updateImageVersionCache(state)
+		if checkAlgod && checkIndexer {
+			updateImageVersionCache(state)
+		}
 	} else {
 		cached, ok := getImageVersionCache()
 		if !ok {

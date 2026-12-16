@@ -259,3 +259,38 @@ func TestLocalnetNoDevOnNewNetworkDoesNotPrompt(t *testing.T) {
 	}
 	assertNetworkSettings(t, env, "sandbox_foo", false, false)
 }
+
+func TestLocalnetVFutureDriftDoesNotMisreportAsDevMode(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockHealthSuccess()
+	path := localnetConfigFile(env, `{"vFuture":true}`)
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "foo", "--config", path), 0)
+	templatePath := filepath.Join(env.SandboxDir("sandbox_foo"), "algod_network_template.json")
+	env.WriteFile(templatePath, sandbox.AlgodNetworkTemplate())
+	env.ConfirmCalls = nil
+	result := env.Invoke("", "localnet", "start", "--name", "foo")
+	assertExitCode(t, result, 0)
+	if len(env.ConfirmCalls) != 1 {
+		t.Fatalf("expected one reset prompt: %v", env.ConfirmCalls)
+	}
+	assertContains(t, env.ConfirmCalls[0].Message, "devMode/vFuture")
+	assertNotContains(t, result.Output, "Refreshed 'DevMode'")
+	assertNetworkSettings(t, env, "sandbox_foo", true, true)
+}
+
+func TestLocalnetStartForceRestartsDefaultDevModeChange(t *testing.T) {
+	env := setupLocalnet(t)
+	env.MockNoRunningLocalnet()
+	env.MockLocalnetUpToDate()
+	env.MockHealthSuccess()
+	env.WriteLatestCompose("sandbox")
+	templatePath := filepath.Join(env.SandboxDir("sandbox"), "algod_network_template.json")
+	env.WriteFile(templatePath, strings.Replace(env.ReadFile(templatePath), `"DevMode": true`, `"DevMode": false`, 1))
+	assertExitCode(t, env.Invoke("", "localnet", "start", "--force"), 0)
+	if len(env.ConfirmCalls) != 0 {
+		t.Errorf("unexpected prompts: %v", env.ConfirmCalls)
+	}
+	assertRan(t, env, "docker compose down", true)
+	assertContains(t, env.ReadFile(templatePath), `"DevMode": true`)
+}

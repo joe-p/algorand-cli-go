@@ -220,6 +220,7 @@ func TestLocalnetRejectsInvalidImageSelection(t *testing.T) {
 			`{"image":""}`, `{"image":" "}`, `{"image":123}`, `{"image":{}}`,
 			`{"image":"custom:tag","repo":"https://example.com/fork.git"}`,
 			`{"image":"custom:tag","ref":"main"}`,
+			`{"image":"custom:tag","ref":""}`, `{"image":"","ref":"main"}`, `{"image":"custom:tag","ref":null}`,
 			`{"image":"custom:tag\nother: true"}`, `{"image":"${IMAGE}"}`, `{"image":"--all-tags"}`,
 		} {
 			t.Run(service.name+value, func(t *testing.T) {

@@ -181,8 +181,18 @@ func TestLocalnetCustomImageStillChecksDefaultImages(t *testing.T) {
 	env.MockHealthSuccess()
 	env.MockLocalnetOutOfDate()
 	path := localnetConfigFile(env, `{"algodSource":{"image":"custom/algod:dev"}}`)
-	result := env.Invoke("", "localnet", "start", "--config", path, "--check")
+	result := env.Invoke("", "localnet", "start", "--name", "custom", "--config", path, "--check")
 	assertExitCode(t, result, 0)
 	assertContains(t, result.Output, "indexer has a new version available")
 	assertNotContains(t, result.Output, "algod has a new version available")
+	// Partial checks must not write a cache that hides outdated algod on the default LocalNet.
+	result = env.Invoke("", "localnet", "start")
+	assertExitCode(t, result, 0)
+	assertContains(t, result.Output, "algod has a new version available")
+	// Pulling on a custom-algod LocalNet must not clear a cached outdated algod status.
+	env.MockRunningLocalnet("sandbox_custom")
+	assertExitCode(t, env.Invoke("", "localnet", "reset", "--update"), 0)
+	cache := env.ReadFile(filepath.Join(env.AppStateDir(), "last-localnet-version-check"))
+	assertContains(t, cache, `"algod_outdated": true`)
+	assertContains(t, cache, `"indexer_outdated": false`)
 }

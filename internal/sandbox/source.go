@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/joe-p/algorand-cli-go/internal/clierr"
 	"github.com/joe-p/algorand-cli-go/internal/engine"
 	"github.com/joe-p/algorand-cli-go/internal/log"
 	"github.com/joe-p/algorand-cli-go/internal/proc"
@@ -218,7 +219,7 @@ func (s *ComposeSandbox) PrepareService(service string, selection ServiceSource)
 			}
 		}
 		if err := source.validate(); err != nil {
-			return nil, fmt.Errorf("invalid %s selection: %w", spec.name, err)
+			return nil, clierr.New("invalid %s selection: %s", spec.name, err)
 		}
 		return &ServiceChange{
 			spec:       spec,

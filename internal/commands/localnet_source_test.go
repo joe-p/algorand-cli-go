@@ -207,6 +207,8 @@ func TestLocalnetAlgodSourceRejectsInvalidSavedConfiguration(t *testing.T) {
 			env.WriteFile(filepath.Join(env.SandboxDir("sandbox"), "algod-source.json"), content)
 			result := env.Invoke("", "localnet", "start")
 			assertExitCode(t, result, 1)
+			assertContains(t, result.Output, "Error: invalid algod source configuration")
+			assertNotContains(t, result.Output, "Unhandled")
 			assertContains(t, result.Output, "algod-source.json")
 			assertRan(t, env, "docker compose stop", false)
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", false)
@@ -229,6 +231,9 @@ func TestLocalnetConfigValidationBeforeChanges(t *testing.T) {
 	for _, content := range []string{
 		`{`, `null`, `[]`, `{}`, `{"algodSource":{}}`,
 		`{"algodSource":{"repo":""}}`, `{"algodSource":{"ref":" "}}`,
+		`{"algodSource":{"repo":"","ref":"master"}}`, `{"algodSource":{"repo":"https://example.com/fork.git","ref":""}}`,
+		`{"algodSource":{"ref":"master","repo":null}}`, `{"devMode":null,"vFuture":true}`, `{"algodSource":null,"devMode":true}`,
+		`{"devmode":false}`, `{"VFuture":true}`, `{"algodSource":{"REF":"master"}}`,
 		`{"algodSource":{"ref":123}}`, `{"algodSource":"master"}`,
 		`{"algod":{"ref":"master"}}`, `{"algod_source":{"ref":"master"}}`,
 		`{"indexer_source":{"ref":"main"}}`, `{"conduit_source":{"ref":"main"}}`,
@@ -266,7 +271,6 @@ func TestLocalnetConfigEngineSwitchRebuildsSources(t *testing.T) {
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
 	env.MockRunningLocalnet("sandbox_source")
 	env.Proc.BadExit("podman image inspect")
-	env.Proc.Set("podman image ls", nil, 0)
 	env.Proc.Set("podman build", nil, 0, func() { env.Proc.Set("podman image inspect", nil, 0) })
 	env.Proc.Calls = nil
 	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 0)
@@ -289,7 +293,6 @@ func TestLocalnetConfigEngineSwitchBuildFailureLeavesLocalnetRunning(t *testing.
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source", "--config", path), 0)
 	env.MockRunningLocalnet("sandbox_source")
 	env.Proc.BadExit("podman image inspect")
-	env.Proc.Set("podman image ls", nil, 0)
 	env.Proc.BadExit("podman build")
 	assertExitCode(t, env.Invoke("", "localnet", "config", "podman", "--force"), 1)
 	assertRan(t, env, "docker compose down", false)
@@ -308,7 +311,6 @@ func TestLocalnetStartRebuildsMissingSourceImage(t *testing.T) {
 	env.Proc.Set("podman compose version --format json", []string{`{"version": "1.0.6"}`}, 0)
 	env.Proc.Set("podman compose ls", []string{"[]"}, 0)
 	env.Proc.BadExit("podman image inspect")
-	env.Proc.Set("podman image ls", nil, 0)
 	assertExitCode(t, env.Invoke("", "localnet", "start", "--name", "source"), 0)
 	builds := sourceBuilds(env)
 	if len(builds) != 2 || builds[1].Command[0] != "podman" {
@@ -393,6 +395,7 @@ func TestLocalnetSourceChangeRecreatesExistingNetwork(t *testing.T) {
 			if len(env.ConfirmCalls) != 1 {
 				t.Fatalf("expected one reset confirmation: %v", env.ConfirmCalls)
 			}
+			assertContains(t, env.ConfirmCalls[0].Message, "regenerating docker-compose.yml")
 			assertContains(t, env.ConfirmCalls[0].Message, "clearing all chain state")
 			assertRan(t, env, "docker compose down", true)
 			assertRan(t, env, "docker compose up --detach --quiet-pull --wait", true)

@@ -10,8 +10,8 @@ ARG ALGOD_REPO
 ARG ALGOD_REF
 ARG BUILD_NONCE
 # FETCH_HEAD handles branches, tags and commit SHAs without interpolating them
-# into shell commands. BUILD_NONCE changes when the remote ref moves.
-RUN test -n "$BUILD_NONCE" && git init /src && git -C /src remote add origin "$ALGOD_REPO" && \
+# into shell commands. BUILD_NONCE busts the build cache on rebuilds.
+RUN test -n "$BUILD_NONCE" && git init /src && git -C /src remote add -- origin "$ALGOD_REPO" && \
     git -C /src fetch --depth=1 -- origin "$ALGOD_REF" && \
     git -C /src checkout --detach FETCH_HEAD && \
     git -C /src rev-parse HEAD
