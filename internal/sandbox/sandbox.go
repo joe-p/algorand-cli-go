@@ -434,6 +434,22 @@ func parseNetworkTemplate(content string) (map[string]any, error) {
 	return parsed, nil
 }
 
+// ValidateNetworkTemplate reports whether the algod network template is readable and valid JSON.
+func (s *ComposeSandbox) ValidateNetworkTemplate() error {
+	content, err := os.ReadFile(s.AlgodNetworkTemplateFilePath())
+	if err != nil {
+		return err
+	}
+	parsed, err := decodeNetworkTemplate(string(content))
+	if err != nil {
+		return err
+	}
+	if _, ok := parsed.(map[string]any); !ok {
+		return errors.New("network template must be a JSON object")
+	}
+	return nil
+}
+
 // ComposeFileStatus reports whether the LocalNet definition on disk is missing, or matches the latest definition.
 func (s *ComposeSandbox) ComposeFileStatus() (ComposeFileStatus, error) {
 	var contents [3]string

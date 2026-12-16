@@ -230,20 +230,29 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	hasSettings := settings.DevMode != nil || settings.VFuture != nil
 	// Older LocalNets may have a compose file but no network template. Network
 	// settings are compared with and applied to the template, so ask for a
-	// reset (which regenerates it) rather than failing on a missing file.
+	// reset (which regenerates it) rather than failing on a missing or malformed file.
 	templateFix := "run `algorand localnet reset` to regenerate its configuration"
 	if hasName {
 		templateFix = "restore the file, or delete the directory to recreate this LocalNet"
 	}
 	// A malformed template would otherwise surface as a bare JSON decode error.
 	templateErr := func(err error) error {
-		return clierr.New("Unable to apply devMode/vFuture to %s: %v; %s",
+		return clierr.New("Unable to use network template %s: %v; %s",
 			sb.AlgodNetworkTemplateFilePath(), err, templateFix)
 	}
-	if hasSettings && status != sandbox.Missing {
-		if _, statErr := os.Stat(sb.AlgodNetworkTemplateFilePath()); errors.Is(statErr, os.ErrNotExist) {
-			return clierr.New("LocalNet in %s has no algod_network_template.json, which is needed to apply "+
-				"devMode/vFuture; %s", sb.Directory, templateFix)
+	if status != sandbox.Missing {
+		if err := sb.ValidateNetworkTemplate(); err != nil {
+			if status == sandbox.OutOfDate && !hasName {
+				localnetLogger.Warning("LocalNet definition is out of date; please run `algorand localnet reset`")
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				if hasSettings {
+					return clierr.New("LocalNet in %s has no algod_network_template.json, which is needed to apply "+
+						"devMode/vFuture; %s", sb.Directory, templateFix)
+				}
+				return clierr.New("LocalNet in %s has no algod_network_template.json; %s", sb.Directory, templateFix)
+			}
+			return templateErr(err)
 		}
 	}
 	baseSettings := settings
@@ -348,6 +357,9 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// stoppedActive is the other LocalNet this start stopped, restarted if the
 	// start then fails before this LocalNet is brought up.
 	var stoppedActive *sandbox.ComposeSandbox
+	// targetStopped records that a partially started target was already stopped
+	// while handling a failed compose up.
+	targetStopped := false
 	defer func() {
 		if err == nil {
 			return
@@ -358,7 +370,7 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 			}
 			// A failed compose up can leave some target containers running and
 			// occupying the ports needed by the previously active LocalNet.
-			if committed {
+			if committed && !targetStopped {
 				if stopErr := sb.Stop(); stopErr != nil {
 					localnetLogger.Warning(fmt.Sprintf("Failed to stop the partially started LocalNet %s: %v", sb.Name, stopErr))
 				}
@@ -544,11 +556,14 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 		}
 	}
 	if err := sb.Up(); err != nil {
-		if newLocalnet {
-			// A failed compose up can leave some containers running; stop them
-			// before the deferred rollback removes their compose file.
+		if newLocalnet || resetRequired {
+			// A failed compose up can leave some containers running. Stop them
+			// before the deferred rollback removes a new compose file, or before
+			// restarting another LocalNet that needs the same ports.
 			if stopErr := sb.Stop(); stopErr != nil {
 				localnetLogger.Warning(fmt.Sprintf("Failed to stop the partially started LocalNet %s: %v", sb.Name, stopErr))
+			} else {
+				targetStopped = true
 			}
 		}
 		return err
@@ -599,8 +614,26 @@ func runReset(update bool, configPath string, check bool) error {
 	switch {
 	case status == sandbox.Missing:
 		localnetLogger.Debug("Existing LocalNet not found; creating from scratch...")
+		var rebuild *sandbox.SourceRebuild
+		if update {
+			if rebuild, err = sb.RebuildSources(); err != nil {
+				return err
+			}
+		}
 		if err := sb.WriteComposeFile(); err != nil {
+			if rebuild != nil {
+				restoreSourceImages(rebuild)
+			}
 			return err
+		}
+		if update {
+			if err := sb.Pull(); err != nil {
+				if rebuild != nil {
+					restoreSourceImages(rebuild)
+				}
+				return err
+			}
+			rebuild.DiscardPrevious()
 		}
 	case sb.Name == sandbox.BaseName:
 		var rebuild *sandbox.SourceRebuild
@@ -610,13 +643,15 @@ func runReset(update bool, configPath string, check bool) error {
 				return err
 			}
 		}
-		if err := downAfterRebuild(sb, rebuild); err != nil {
+		// Also rewrite a compose file that still uses the project name from
+		// before names were hashed by directory. When it will be rewritten,
+		// failing to remove the old containers is fatal: a new project name
+		// could otherwise leave the old project's containers behind.
+		rewriteCompose := status != sandbox.UpToDate || !sb.HasCurrentProjectName()
+		if err := downAfterRebuild(sb, rebuild, rewriteCompose); err != nil {
 			return err
 		}
-		// Also rewrite a compose file that still uses the project name from
-		// before names were hashed by directory; the old containers were
-		// removed above.
-		if status != sandbox.UpToDate || !sb.HasCurrentProjectName() {
+		if rewriteCompose {
 			localnetLogger.Info("Syncing LocalNet configuration")
 			if err := sb.WriteComposeFile(); err != nil {
 				return err
@@ -643,7 +678,7 @@ func runReset(update bool, configPath string, check bool) error {
 		if err != nil {
 			return err
 		}
-		if err := downAfterRebuild(sb, rebuild); err != nil {
+		if err := downAfterRebuild(sb, rebuild, true); err != nil {
 			return err
 		}
 		if err := sb.WriteComposeFile(); err != nil {
@@ -660,18 +695,26 @@ func runReset(update bool, configPath string, check bool) error {
 	return sb.Up()
 }
 
+func restoreSourceImages(rebuild *sandbox.SourceRebuild) {
+	if restoreErr := rebuild.Restore(); restoreErr != nil {
+		localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
+	}
+}
+
 // downAfterRebuild removes LocalNet's containers after a source rebuild. If that
 // fails after images were replaced, the rebuilt tags are pointed back at their previous images, so a later
 // plain start doesn't recreate containers from the new images and lose chain
-// state. Otherwise the previous images are no longer used and are removed.
-func downAfterRebuild(sb *sandbox.ComposeSandbox, rebuild *sandbox.SourceRebuild) error {
-	if !rebuild.ReplacedImages() {
-		// Nothing to roll back, so like the Python CLI a failing down is ignored.
+// state. When mustRemove is set, a failing down is also fatal because the compose
+// file will be rewritten (e.g. to migrate the project name). Otherwise the
+// previous images are no longer used and are removed.
+func downAfterRebuild(sb *sandbox.ComposeSandbox, rebuild *sandbox.SourceRebuild, mustRemove bool) error {
+	if !rebuild.ReplacedImages() && !mustRemove {
+		// Nothing to roll back or rewrite, so like the Python CLI a failing down is ignored.
 		return sb.Down()
 	}
 	if err := sb.DownOrFail(); err != nil {
-		if restoreErr := rebuild.Restore(); restoreErr != nil {
-			localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
+		if rebuild.ReplacedImages() {
+			restoreSourceImages(rebuild)
 		}
 		return err
 	}

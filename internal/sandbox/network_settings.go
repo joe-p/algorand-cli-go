@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -111,6 +112,9 @@ func decodeNetworkTemplate(content string) (any, error) {
 	decoder.UseNumber()
 	if err := decoder.Decode(&parsed); err != nil {
 		return nil, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, errors.New("network template must contain a single JSON object")
 	}
 	return parsed, nil
 }
