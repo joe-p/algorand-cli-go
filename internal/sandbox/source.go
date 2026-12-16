@@ -105,14 +105,38 @@ type sourceSpec struct {
 // not unique: LocalNets with the same name can live in different config
 // directories, so the resolved directory is included.
 func (s *ComposeSandbox) instanceKey() string {
-	dir := filepath.Clean(s.Directory)
+	return s.Name + "\x00" + resolveDirectory(s.Directory)
+}
+
+// resolveDirectory returns an absolute path with symlinks resolved. Symlinks
+// are resolved on the nearest existing ancestor, so the result is the same
+// before and after the directory is created.
+func resolveDirectory(dir string) string {
+	dir = filepath.Clean(dir)
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
+	var missing []string
+	for current := dir; ; {
+		if real, err := filepath.EvalSymlinks(current); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				real = filepath.Join(real, missing[i])
+			}
+			return real
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return dir
+		}
+		missing = append(missing, filepath.Base(current))
+		current = parent
 	}
-	return s.Name + "\x00" + dir
+}
+
+// SameDirectory reports whether two LocalNet directories are the same once
+// made absolute and resolved through symlinks.
+func SameDirectory(a, b string) bool {
+	return resolveDirectory(a) == resolveDirectory(b)
 }
 
 func (s *ComposeSandbox) sourceSpecs() []sourceSpec {
@@ -221,9 +245,16 @@ func (s *ComposeSandbox) HasSourceBuilds() bool {
 
 // replaceImageDefinition replaces an image definition only when it starts at a
 // complete line boundary, so commented-out or manually altered definitions are left alone.
+// Files saved with CRLF line endings are matched and updated with CRLF.
 func replaceImageDefinition(compose, oldDefinition, newDefinition string) (string, bool) {
-	oldBlock := oldDefinition + "\n"
-	newBlock := newDefinition + "\n"
+	if updated, found := replaceImageBlock(compose, oldDefinition+"\n", newDefinition+"\n"); found {
+		return updated, true
+	}
+	toCRLF := strings.NewReplacer("\n", "\r\n")
+	return replaceImageBlock(compose, toCRLF.Replace(oldDefinition+"\n"), toCRLF.Replace(newDefinition+"\n"))
+}
+
+func replaceImageBlock(compose, oldBlock, newBlock string) (string, bool) {
 	offset := 0
 	for {
 		i := strings.Index(compose[offset:], oldBlock)
@@ -630,6 +661,12 @@ func (r *SourceRebuild) Restore() error {
 	}
 	r.replaced = nil
 	return errors.Join(errs...)
+}
+
+// ReplacedImages reports whether the rebuild replaced any existing image, so
+// failing to recreate the network would need a Restore.
+func (r *SourceRebuild) ReplacedImages() bool {
+	return r != nil && len(r.replaced) > 0
 }
 
 // DiscardPrevious removes the images the rebuild replaced (best effort).

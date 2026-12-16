@@ -117,32 +117,20 @@ func decodeNetworkTemplate(content string) (any, error) {
 
 // effectiveNetworkSettings returns the toggles to save after applying settings,
 // so regenerated templates keep them. DevMode is always explicit in the template.
-// An unset vFuture is only saved when the template already uses the future
-// protocol: saving false would undo a protocol later pinned by hand.
-func effectiveNetworkSettings(content string, settings NetworkSettings) (NetworkSettings, error) {
+// An unset vFuture keeps the previously saved value rather than being inferred
+// from the template: a future protocol pinned by hand must not be recorded as
+// vFuture, or a later vFuture=false would remove it.
+func effectiveNetworkSettings(content string, settings, saved NetworkSettings) (NetworkSettings, error) {
 	match := devModePattern.FindStringSubmatch(content)
 	if match == nil {
 		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis.DevMode")
 	}
 	devMode := match[1] == "true"
-	effective := NetworkSettings{DevMode: &devMode, VFuture: settings.VFuture}
-	if effective.VFuture != nil {
-		return effective, nil
+	vFuture := settings.VFuture
+	if vFuture == nil {
+		vFuture = saved.VFuture
 	}
-	template, err := decodeNetworkTemplate(content)
-	if err != nil {
-		return NetworkSettings{}, err
-	}
-	root, _ := template.(map[string]any)
-	genesis, ok := root["Genesis"].(map[string]any)
-	if !ok {
-		return NetworkSettings{}, fmt.Errorf("network template is missing Genesis")
-	}
-	if genesis["ConsensusProtocol"] == "future" {
-		vFuture := true
-		effective.VFuture = &vFuture
-	}
-	return effective, nil
+	return NetworkSettings{DevMode: &devMode, VFuture: vFuture}, nil
 }
 
 // SetNetworkSettings updates the network template and saves the effective
@@ -157,7 +145,7 @@ func (s *ComposeSandbox) SetNetworkSettings(settings NetworkSettings) error {
 	if err != nil {
 		return err
 	}
-	effective, err := effectiveNetworkSettings(updated, settings)
+	effective, err := effectiveNetworkSettings(updated, settings, s.Settings)
 	if err != nil {
 		return err
 	}

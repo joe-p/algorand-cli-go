@@ -388,6 +388,12 @@ func runStart(name string, hasName bool, configPath string, devOverride *bool, f
 	// Ask now, but only stop the other LocalNet once this one's configuration
 	// has been applied, so a failure before then leaves it running. A failure
 	// after stopping it restarts it.
+	if active != nil && sandbox.FullName(name) == active.Name && !sandbox.SameDirectory(active.Directory, sb.Directory) {
+		// LocalNets with the same name share a Compose project and container
+		// names, so starting this one would take over the running containers.
+		return clierr.New("LocalNet '%s' is already running from %s; LocalNets with the same name share containers, "+
+			"so stop it with `algorand localnet stop` before starting the one in %s", active.Name, active.Directory, sb.Directory)
+	}
 	stopActive := active != nil && sandbox.FullName(name) != active.Name
 	if stopActive {
 		localnetLogger.Debug("LocalNet is already running.")
@@ -613,10 +619,14 @@ func runReset(update bool, configPath string, check bool) error {
 }
 
 // downAfterRebuild removes LocalNet's containers after a source rebuild. If that
-// fails, the rebuilt tags are pointed back at their previous images, so a later
+// fails after images were replaced, the rebuilt tags are pointed back at their previous images, so a later
 // plain start doesn't recreate containers from the new images and lose chain
 // state. Otherwise the previous images are no longer used and are removed.
 func downAfterRebuild(sb *sandbox.ComposeSandbox, rebuild *sandbox.SourceRebuild) error {
+	if !rebuild.ReplacedImages() {
+		// Nothing to roll back, so like the Python CLI a failing down is ignored.
+		return sb.Down()
+	}
 	if err := sb.DownOrFail(); err != nil {
 		if restoreErr := rebuild.Restore(); restoreErr != nil {
 			localnetLogger.Warning(fmt.Sprintf("Failed to restore the previous source images: %v", restoreErr))
